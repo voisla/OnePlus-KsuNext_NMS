@@ -2650,6 +2650,22 @@ runs:
         echo "✅ ADIOS I/O scheduler setup completed"
         echo "::endgroup::"
 
+    - name: Apply Extra Kernel Patches
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::Apply extra kernel patches (upstream 6.1.y backports)"
+        cd "$COMMON_KERNEL_FOLDER"
+        EXTRA_PATCH_DIR="$GITHUB_WORKSPACE/patches/extra/6.1"
+        if [ -d "$EXTRA_PATCH_DIR" ]; then
+          for p in "$EXTRA_PATCH_DIR"/*.patch; do
+            [ -e "$p" ] || continue
+            echo "Patching $(basename "$p")"
+            patch -p1 --forward -F 3 < "$p"
+          done
+        fi
+        echo "::endgroup::"
+
     - name: Build Kernel
       id: build_kernel_step
       shell: bash
