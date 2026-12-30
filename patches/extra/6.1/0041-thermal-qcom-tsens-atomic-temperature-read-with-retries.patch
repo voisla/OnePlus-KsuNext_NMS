@@ -213,8 +213,8 @@ index 7b36a0318fa6a..4d02be5a0a481 100644
  #define TIMEOUT_US		100
  #define THRESHOLD_MAX_ADC_CODE	0x3ff
  #define THRESHOLD_MIN_ADC_CODE	0x0
- 
 +#define MAX_READ_RETRY 3
+ 
  #include <linux/interrupt.h>
  #include <linux/thermal.h>
  #include <linux/regmap.h>

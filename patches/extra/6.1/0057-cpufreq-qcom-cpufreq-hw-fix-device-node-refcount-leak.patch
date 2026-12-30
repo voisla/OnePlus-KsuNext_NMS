@@ -1,0 +1,29 @@
+From: adapted for OnePlus 6.1 tree <noreply@localhost>
+Subject: [PATCH] cpufreq: qcom-cpufreq-hw: fix device node refcount leak in phandle parsing
+
+of_parse_phandle_with_args() takes a reference on args.np which is never
+released in qcom_get_related_cpus() and qcom_cpufreq_hw_cpu_init().
+Drop the reference after use.
+
+Adapted to the OnePlus 6.1 qcom-cpufreq-hw.c layout (upstream 8eb47a24ce).
+
+diff --git a/drivers/cpufreq/qcom-cpufreq-hw.c b/drivers/cpufreq/qcom-cpufreq-hw.c
+--- a/drivers/cpufreq/qcom-cpufreq-hw.c
++++ b/drivers/cpufreq/qcom-cpufreq-hw.c
+@@ -311,6 +311,8 @@
+ 
+ 		if (index == args.args[0])
+ 			cpumask_set_cpu(cpu, m);
++
++		of_node_put(args.np);
+ 	}
+ }
+ 
+@@ -531,6 +533,7 @@
+ 		return ret;
+ 
+ 	index = args.args[0];
++	of_node_put(args.np);
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, index);
+ 	if (!res) {
