@@ -1,0 +1,18 @@
+# Options that may differ from the known-good OP13r config.
+# One fnmatch pattern per line; KEY=value allows only that value.
+# Anything not listed here fails the Config gate step.
+
+# Toolchain identity follows the pinned compiler, not kernel behaviour.
+CONFIG_CC_VERSION_TEXT
+CONFIG_CLANG_VERSION
+CONFIG_AS_VERSION
+CONFIG_LLD_VERSION
+CONFIG_LD_VERSION
+CONFIG_GCC_VERSION
+CONFIG_PAHOLE_VERSION
+CONFIG_RUSTC_VERSION
+CONFIG_BINDGEN_VERSION
+
+# VPNHide is switched on per build by the enable_vpnhide input; its patch
+# adds this one option and nothing else in .config.
+CONFIG_VPNHIDE
