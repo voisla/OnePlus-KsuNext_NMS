@@ -2683,6 +2683,19 @@ runs:
         fi
         echo "::endgroup::"
 
+    - name: Create ld.lld wrapper
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo '#!/bin/bash' > "$COMMON_KERNEL_FOLDER/ld-wrapper"
+        # --thinlto-jobs is a ThinLTO-only lld flag; full LTO links must not get it
+        if [ "${{ env.OP_LTO}}" = thin ]; then
+          echo 'ld.lld "$@" --thinlto-jobs=$(nproc --all) ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
+        else
+          echo 'ld.lld "$@" ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
+        fi
+        chmod +x "$COMMON_KERNEL_FOLDER/ld-wrapper"
+
     - name: Build Kernel
       id: build_kernel_step
       shell: bash
@@ -2728,15 +2741,6 @@ runs:
         # Kleaf's kernel_env: the Rust crate hash takes the rustc version, and stock rust_binder.ko
         # binds to the exported _R names only if it matches
         if [ "$KERNEL_VER" = 6.18 ]; then export RUSTC_FORCE_RUSTC_VERSION=rustc-android; fi
-        
-        echo '#!/bin/bash' > "$COMMON_KERNEL_FOLDER/ld-wrapper"
-        # --thinlto-jobs is a ThinLTO-only lld flag; full LTO links must not get it
-        if [ "${{ env.OP_LTO}}" = thin ]; then
-          echo 'ld.lld "$@" --thinlto-jobs=$(nproc --all) ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
-        else
-          echo 'ld.lld "$@" ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
-        fi
-        chmod +x "$COMMON_KERNEL_FOLDER/ld-wrapper"
         
         KERNEL_BUILD_DATE=$(date -u)
         export SOURCE_DATE_EPOCH=$COMMIT_TIMESTAMP
@@ -2842,20 +2846,9 @@ runs:
               echo "🧠 MLGO regalloc advisor enabled (compile time)"
             else
               echo "   MLGO regalloc advisor unavailable: this clang has no AOT regalloc-eviction model"
-              # A toolchain that predates the advisor rejects the flag outright, and
-              # that is a permanent, expected state for the older prebuilts -- 6 of the
-              # 82 A16 configs are on clang-r416183c (LLVM 12). Annotating it as a
-              # warning on every build of those devices just teaches you to scroll
-              # past warnings. Anything OTHER than "flag not recognised" means the
-              # advisor IS there and the probe failed for some other reason, which is
-              # worth stopping on.
-              # Two messages, both permanent and expected. clang 12 (r416183c, 6 configs)
-              # does not know the flag: "Unknown command line argument". Every other
-              # model-less toolchain knows it and has no AOT model linked in:
-              # "Requested regalloc eviction advisor analysis could be created" -- which is
-              # r450784e (13) + r487747c (33, its banner even says -mlgo) + ZyC (14) = 60 of
-              # 82 configs, measured 2026-11-08. Matching only the first string annotated
-              # those 60 on every build, which is the noise this guard exists to prevent.
+              # Expected permanent declines (no annotation): clang 12 "Unknown command line
+              # argument", model-less clangs "regalloc eviction advisor analysis could be
+              # created". Anything else means the advisor is there and the probe failed.
               if grep -qE "Unknown command line argument|regalloc eviction advisor analysis could" "$MLGO_ERR"; then
                 echo "   MLGO compile probe declined on $CLANG_VERSION: this toolchain carries no usable regalloc advisor (no annotation: expected, permanent)"
               else
@@ -2875,20 +2868,9 @@ runs:
               echo "🧠 MLGO regalloc advisor enabled (link time, LTO=${{ env.OP_LTO}})"
             else
               echo "   MLGO regalloc advisor unavailable at link time: this lld has no AOT regalloc-eviction model"
-              # A toolchain that predates the advisor rejects the flag outright, and
-              # that is a permanent, expected state for the older prebuilts -- 6 of the
-              # 82 A16 configs are on clang-r416183c (LLVM 12). Annotating it as a
-              # warning on every build of those devices just teaches you to scroll
-              # past warnings. Anything OTHER than "flag not recognised" means the
-              # advisor IS there and the probe failed for some other reason, which is
-              # worth stopping on.
-              # Two messages, both permanent and expected. clang 12 (r416183c, 6 configs)
-              # does not know the flag: "Unknown command line argument". Every other
-              # model-less toolchain knows it and has no AOT model linked in:
-              # "Requested regalloc eviction advisor analysis could be created" -- which is
-              # r450784e (13) + r487747c (33, its banner even says -mlgo) + ZyC (14) = 60 of
-              # 82 configs, measured 2026-11-08. Matching only the first string annotated
-              # those 60 on every build, which is the noise this guard exists to prevent.
+              # Expected permanent declines (no annotation): clang 12 "Unknown command line
+              # argument", model-less clangs "regalloc eviction advisor analysis could be
+              # created". Anything else means the advisor is there and the probe failed.
               if grep -qE "Unknown command line argument|regalloc eviction advisor analysis could" "$MLGO_ERR"; then
                 echo "   MLGO link probe declined on $CLANG_VERSION: this toolchain carries no usable regalloc advisor (no annotation: expected, permanent)"
               else
