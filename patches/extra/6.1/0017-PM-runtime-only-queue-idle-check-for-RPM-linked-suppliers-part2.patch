@@ -22,6 +22,8 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  drivers/base/power/runtime.c | 3 +++
  1 file changed, 3 insertions(+)
 
+[6.1 backport note: use link->flags instead of device_link_test().]
+
 diff --git a/drivers/base/power/runtime.c b/drivers/base/power/runtime.c
 index 4261f0b90f245..291941c22d959 100644
 --- a/drivers/base/power/runtime.c
@@ -30,7 +32,7 @@ index 4261f0b90f245..291941c22d959 100644
  
  	list_for_each_entry_rcu(link, &dev->links.suppliers, c_node,
  				device_links_read_lock_held()) {
-+		if (!device_link_test(link, DL_FLAG_PM_RUNTIME))
++		if (!(link->flags & DL_FLAG_PM_RUNTIME))
 +			continue;
 +
  		pm_runtime_release_supplier(link);
