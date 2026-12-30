@@ -2730,7 +2730,12 @@ runs:
         if [ "$KERNEL_VER" = 6.18 ]; then export RUSTC_FORCE_RUSTC_VERSION=rustc-android; fi
         
         echo '#!/bin/bash' > "$COMMON_KERNEL_FOLDER/ld-wrapper"
-        echo 'ld.lld "$@" --thinlto-jobs=$(nproc --all) ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
+        # --thinlto-jobs is a ThinLTO-only lld flag; full LTO links must not get it
+        if [ "${{ env.OP_LTO}}" = thin ]; then
+          echo 'ld.lld "$@" --thinlto-jobs=$(nproc --all) ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
+        else
+          echo 'ld.lld "$@" ${NMS_LD_MLLVM:-}' >> "$COMMON_KERNEL_FOLDER/ld-wrapper"
+        fi
         chmod +x "$COMMON_KERNEL_FOLDER/ld-wrapper"
         
         KERNEL_BUILD_DATE=$(date -u)
