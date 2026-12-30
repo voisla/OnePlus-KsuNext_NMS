@@ -36,15 +36,15 @@ on:
           - android12-5.10
         default: All
       op_target_model:
-        description: 'Optional exact/prefix model, or a comma-separated list: OP12, OP13-CPH, OP-NORD-4, OP12-6.1.118, or "OP-ACE-2,OP-SNAPDRAGON-6.12.81". Case-sensitive. Empty = all.'
+        description: 'Model to build. When the name matches a config exactly (e.g. OP13r), only that config is built; otherwise it is treated as a prefix for model-<kernel version>: OP12, OP13-CPH, OP12-6.1.118, or "OP-ACE-2,OP-SNAPDRAGON-6.12.81". Case-sensitive. Empty = all.'
         required: false
         type: string
-        default: ''
+        default: 'OP13r'
       same_firmware_kernels:
         description: 'Also build the newer kernels made for a selected config''s firmware: OP-SNAPDRAGON-6.12.69 adds its 6.12.81 and 6.12.92. Untick to build the target alone.'
         required: false
         type: boolean
-        default: true
+        default: false
       ksu_options:
         description: 'Enter KernelSU Next build json. hash = pinned (the commit in .github/pins.json), a branch (dev) or a 40-char SHA. Pinned as a pair with susfs_ref -- override both or neither.'
         required: true
@@ -249,12 +249,17 @@ jobs:
 
           if [ -n "$target_model" ]; then
             echo "🎯 Target model filter enabled: $target_model"
-            echo "   Matching exact model OR model-<kernel version> (OP13 -> OP13-6.6.89, not OP13-X); comma-separated list allowed."
+            echo "   Exact config names win (OP13r -> only OP13r); names without an exact config fall back to prefix model-<kernel version> (OP13 -> OP13-6.6.89, not OP13-X); comma-separated list allowed."
             filtered=$(echo "$filtered" | jq -c --arg target "$target_model" '
               ($target | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $targets
+              | . as $pool
               | map(select(. as $row
                   | $targets
-                  | map(. as $t | $row.model == $t or (($row.model | startswith($t + "-")) and ($row.model[($t | length) + 1:] | test("^[0-9]"))))
+                  | map(. as $t
+                      | (($pool | map(select(.model == $t)) | length) > 0) as $exact
+                      | if $exact then $row.model == $t
+                        else ($row.model == $t or (($row.model | startswith($t + "-")) and ($row.model[($t | length) + 1:] | test("^[0-9]"))))
+                        end)
                   | any))
             ')
             # A config whose stock_release is a selected config's own banner is made for
