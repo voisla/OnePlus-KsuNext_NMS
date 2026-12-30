@@ -2137,7 +2137,14 @@ runs:
         CONFIG_DEBUG_SPINLOCK=n
         CONFIG_DEBUG_ATOMIC_SLEEP=n
         CONFIG_GDB_SCRIPTS=n
+        CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
+        CONFIG_RCU_NOCB_CPU_DEFAULT_ALL=y
         EOF
+        # Battery: GKI ships RCU lazy callbacks compiled in but off by default. With
+        # all CPUs offloaded to rcuo kthreads, flip the default on so call_rcu()
+        # callbacks are batched and flushed on memory pressure instead of waking
+        # CPUs per callback. Revert with rcutree.enable_rcu_lazy=0 on the cmdline.
+        sed -i 's/^CONFIG_RCU_LAZY_DEFAULT_OFF=y/# CONFIG_RCU_LAZY_DEFAULT_OFF is not set/' "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
         # 5.15 and newer already have it; without it AES-GCM (IKEv2 VPN) hashes in plain C
         if [ "$KERNEL_VER" = 5.10 ]; then
           echo "CONFIG_CRYPTO_GHASH_ARM64_CE=y" >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
