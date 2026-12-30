@@ -1515,7 +1515,8 @@ runs:
           # susfs eb82180 strips these at link time by name PREFIX; its list has a
           # bare "g", which drops ~2k kernel g* symbols (OPlus kprobes, oops traces).
           [KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS]=n
-          [KSU_SUSFS_ENABLE_LOG]=y
+          # v8: no "susfs:" lines in the kernel ring buffer / logd.
+          [KSU_SUSFS_ENABLE_LOG]=n
           # Added by susfs on 2026-11-01, upstream default y. Hides user-defined
           # uids from getpriority/setpriority/ioprio_get/ioprio_set for uid >=
           # 10000 -- the same oracle NoMount already closes with uidconceal and
@@ -2139,6 +2140,10 @@ runs:
         CONFIG_GDB_SCRIPTS=n
         CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
         CONFIG_RCU_NOCB_CPU_DEFAULT_ALL=y
+        CONFIG_KFENCE=n
+        CONFIG_WQ_WATCHDOG=n
+        CONFIG_IKCONFIG_PROC=n
+        CONFIG_CONSOLE_LOGLEVEL_DEFAULT=4
         EOF
         # Battery: GKI ships RCU lazy callbacks compiled in but off by default. With
         # all CPUs offloaded to rcuo kthreads, flip the default on so call_rcu()
