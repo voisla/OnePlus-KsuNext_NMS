@@ -50,9 +50,66 @@ def parse_allow(path: str) -> list[tuple[str, str | None]]:
     return rules
 
 
+def selftest() -> int:
+    """Exercise the gate on small synthetic configs; returns 0 when all pass."""
+    import os
+    import tempfile
+
+    base_text = (
+        "# baseline\n"
+        "CONFIG_A=y\n"
+        "CONFIG_B=42\n"
+        "# CONFIG_KFENCE is not set\n"
+        "CONFIG_CC_VERSION_TEXT=\"clang version 19\"\n"
+    )
+    cases = [
+        # (name, built_text, allow_text, expected_rc, must_contain)
+        ("identical", base_text, "", 0, "identical"),
+        ("value flip", base_text.replace("CONFIG_A=y", "CONFIG_A=n"), "", 3, "CONFIG_A"),
+        ("not-set line parsed", base_text + "CONFIG_KFENCE=y\n", "", 3, "CONFIG_KFENCE"),
+        ("new option", base_text + "CONFIG_NEW=m\n", "", 3, "CONFIG_NEW"),
+        ("removed option", base_text.replace("CONFIG_B=42\n", ""), "", 3, "CONFIG_B"),
+        ("allowed key", base_text + "CONFIG_NEW=m\n", "CONFIG_NEW\n", 0, "allowed"),
+        ("allowed exact value ok", base_text.replace("CONFIG_A=y", "CONFIG_A=m"), "CONFIG_A=m\n", 0, "allowed"),
+        ("allowed exact value mismatch", base_text.replace("CONFIG_A=y", "CONFIG_A=o"), "CONFIG_A=m\n", 3, "CONFIG_A"),
+        ("glob pattern", base_text.replace("clang version 19", "clang version 21"), "CONFIG_CC_*\n", 0, "allowed"),
+        ("empty built", "", "", 2, "cannot read"),
+    ]
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        bp = os.path.join(tmp, "base.config")
+        with open(bp, "w", encoding="utf-8") as fh:
+            fh.write(base_text)
+        for name, built_text, allow_text, want_rc, needle in cases:
+            up = os.path.join(tmp, "built.config")
+            ap = os.path.join(tmp, "allow.txt")
+            rp = os.path.join(tmp, "report.txt")
+            with open(up, "w", encoding="utf-8") as fh:
+                fh.write(built_text)
+            with open(ap, "w", encoding="utf-8") as fh:
+                fh.write(allow_text)
+            import io
+            from contextlib import redirect_stdout
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["config_gate.py", bp, up, ap, rp])
+            out = buf.getvalue()
+            ok = rc == want_rc and needle in out
+            if not ok:
+                failed += 1
+                print("SELFTEST FAIL %s: rc=%d (want %d) out=%r" % (name, rc, want_rc, out.strip()))
+            else:
+                print("selftest ok  %s" % name)
+    print("config gate self-test: %d/%d passed" % (len(cases) - failed, len(cases)))
+    return 1 if failed else 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[1] == "--selftest":
+        return selftest()
     if len(argv) != 5:
-        print("usage: config_gate.py BASELINE BUILT ALLOW REPORT", file=sys.stderr)
+        print("usage: config_gate.py BASELINE BUILT ALLOW REPORT | config_gate.py --selftest", file=sys.stderr)
         return 2
     baseline, built, allow, report = argv[1:]
     try:

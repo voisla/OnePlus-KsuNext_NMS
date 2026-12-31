@@ -16,3 +16,10 @@ CONFIG_BINDGEN_VERSION
 # VPNHide is switched on per build by the enable_vpnhide input; its patch
 # adds this one option and nothing else in .config.
 CONFIG_VPNHIDE
+
+# NOTE on the baseline itself: it is the REAL .config of the v7 build, not the
+# phone's /proc/config.gz. The 6.1.157 tree rewrites kernel/config_data so that
+# CONFIG_IP6_NF_NAT (built =y) is displayed as 'n' (see the build log:
+# "kernel: Checking config_data for CONFIG_IP6_NF_NAT... Found ...=y - modifying
+# to display as 'n'"). The captured v7 device config therefore said n while the
+# v7 kernel was built with y; the baseline now carries the built value y.

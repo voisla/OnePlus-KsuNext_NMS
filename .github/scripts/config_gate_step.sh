@@ -16,6 +16,15 @@ if [ ! -s "$base" ]; then
   exit 0
 fi
 
+# Self-test first: a gate that silently stops catching changes is worse than
+# no gate. Any failing synthetic case fails the job.
+selftest=$(python3 -I "$here/config_gate.py" --selftest 2>&1) || {
+  echo "$selftest"
+  echo "::error::Config gate self-test failed"
+  exit 1
+}
+echo "Config gate self-test: ${selftest##*$'\n'}"
+
 report="$RUNNER_TEMP/config_gate_report.txt"
 rm -f "$report"
 rc=0
