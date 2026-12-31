@@ -146,3 +146,37 @@ dmesg | grep -i -E 'adios|bore'
 - Заметки релиза: `tools/v27/rel_v25.md` (7276 байт, 0 mojibake), readback `tools/v27/rel_v25_check.txt`.
 
 **Проверка на устройстве (31.12.2026):** пользователь подтвердил «25 работает» — v25 загружается и работает на 13R. v25 стал проверенным релизом; откат при проблемах — на v24 (тоже проверен 31.12.2026), далее v23, v22, v21, v20, v19. Заметки релиза op13r-v25 обновлены (readback tools/v27/rel_v25_readback2.md, 9907 байт).
+
+## 8. v26 (31.12.2026): YAAP SM8650 и Adreno/Turnip — что применимо к ядру
+
+Пользователь подтвердил v25 на устройстве («25 работает», 31.12.2026) и прислал две подборки: Turnip/KGSL для Adreno 750 и оптимизации YAAP для OnePlus 12 (SM8650). Проверка шла по исходникам YAAP/kernel_oneplus_sm8650 (ветка `sixteen`) и вендорному дереву OnePlusOSS (ветка `oneplus/sm8650_b_16.0.0_oneplus_13r`).
+
+**Итог:** в ядро чисто ложатся три изменения — 0359 (Lazy RCU: `call_rcu_hurry` для cred/task_struct) и 0360/0361 (binder для критических задач). Остальное либо userspace (Mesa/KGSL-обходы/модули), либо требует отсутствующей в вендоре инфраструктуры, либо меняет эталонный конфиг, либо слишком крупно и рискованно без A/B.
+
+| Кандидат | Вердикт | Причина |
+|---|---|---|
+| Turnip KGSL zero-timeout (`e984ef29`), sync file + timestamp (`1da50a1b`), VBO sparse unbind (`749f282`) | **Не в ядро** | Патчи Mesa (userspace Turnip), не Linux. KGSL на 13R — вендорный модуль, в GKI Image KGSL не встроен (в `OP13r.config` KGSL-опций нет) и не пересобирается |
+| KGSL Power Constraint workaround, G750 Boost v2.2.11, Mora Perf Daemon | **Не в ядро** | Userspace/KernelSU-модуль/демон; к тому же повышают расход или сделаны под RedMagic |
+| 0359 `kernel: use call_rcu_hurry for credentials and tasks` | **Включено** | YAAP `a463b91f4615`; 3 строки в cred.c/exit.c/fork.c; `CONFIG_RCU_LAZY=y` и `call_rcu_hurry()` в вендоре уже есть (workqueue.c) |
+| 0360 `binder: force sync wakeup for critical task transactions` | **Включено** | YAAP `c9dca2adf7ef` + локальный `task_is_critical()` (oom_score_adj <= -900, не kthread); вендорный binder.c совпадает по контексту |
+| 0361 `binder: bypass priority inheritance cap for critical task senders` | **Включено** | YAAP `3106fbd1ac7a`; опирается на `task_is_critical()` из 0360 и вендорные `binder_do_set_priority(..., verify)` |
+| Binder kick boost: `8fc3fa3f3eaa`, `2f9cd0265094`, `2b86113a67cf` | Не включено | Нужны `linux/cpu_boost.h`, `soc/qcom/dcvs_boost.h`, `kp_active_mode()`, `qcom_dcvs_bus_boost_kick()` — в вендоре 13R этих заголовков/инфраструктуры нет (404) |
+| Per-cluster frequency headroom (`d3ac7309b986`) | Отложено | В вендорном `kernel/sched/cpufreq_schedutil.c` нет DVFS headroom вообще; патч — верхушка серии YAAP по schedutil (июнь 2025 → май 2026, ~12 коммитов; файл YAAP 986 строк против 878 вендорных). Меняет частоты всех кластеров — без A/B и проверки на тюнинге OnePlus рискованно |
+| FIE + CASS (`f002949be6b5`, `5b91e37cdefa`, серия `sched/cass`) | Не включено | FIE: `kernel/sched/fie.c` ~1013 строк, `tensor_aio.c` 457 строк, правки `qcom-cpufreq-hw.c` (не в Image), `arch_topology`/`cpufreq`; CASS переписывает размещение задач в fair.c и конфликтует с BORE/WALT |
+| Delayed Simple LMK + kcompressd | Не включено | `simple_lmk` и `kcompressd` в вендорном дереве отсутствуют; включение требует нового `CONFIG_SIMPLE_LMK` — Config gate пропускает только `CONFIG_VPNHIDE` |
+| Battery-aware thermal mitigation | Не включено | Пороги и датчики OnePlus 12; на 13R свой `oplus_thermal`/LMH, перенос без калибровок опасен |
+| ADFR static images, jitter, wake-from-suspend, idle packing | Не включено | Части стека YAAP (дисплей/CASS); idle packing в YAAP откатан (`7d255aaafe1b`) |
+
+**Вендорные проверки для 0359–0361:** `include/linux/rcupdate.h:113` объявляет `call_rcu_hurry()`, `kernel/workqueue.c:1788` уже его использует; в cred.c:155, exit.c:233, fork.c:2221 — ровно те `call_rcu()`, что меняет YAAP; `binder_wakeup_thread_ilocked()` (строка 652) и `binder_transaction_priority()` (строка 819) совпадают с базой YAAP-патчей; `binder_do_set_priority(thread, desired, verify)` есть (строка 721).
+
+**Dry-run и guard:** 0359–0361 применились последовательно на вендорных копиях с `-F 3` и `-F 0` чисто; guard: `351 patches, unique prefixes and subjects`. CVE-список `kernel_patches/common/cve/6.1` с v25 не менялся (main `60d0d9c3`).
+
+**CI v26 (run 53033167725, ветка `v26`, head `9336b0a040d08404b9f334fa32fd4b01ba549b8c`, success 31.12.2026, ~7 мин):**
+- Extra guard: `351 patches, unique prefixes and subjects`; 0359–0361 пропатчили `kernel/cred.c`, `kernel/exit.c`, `kernel/fork.c`, `drivers/android/binder.c` (без fuzz); KMI: `3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed`; config gate: только `CONFIG_VPNHIDE`; `BORE_RESULT: active at boot`; ADIOS default; CVE-шаг: `0938-CVE-2026-146208: applied`, 0161 пропущен как дубль. Image v26 `8010fc8e…` (v25 — `da3f5de1…`).
+
+**Релиз op13r-v26** (target `9336b0a040d08404b9f334fa32fd4b01ba549b8c`, опубликован 2026-12-31T20:35:32Z):
+- `v26_boot.img` 201326592, sha256 `7b247ce68402d49ee6605d4dd835ba169e87f4a9d0c8411856a44c46d6ca502f`;
+- `v26_AK3_OP13r_android14-6.1.157_KSUN_33780_NMS_1.36.19.zip` 18799335, sha256 `97c931bee94e77a0c56db21e6ce407adcce4400b7bf309e62c70d5101b72405b`;
+- `v26_ReKernel_OP13r_android14-6.1.zip` 15474, sha256 `edaca1cd5f3900ffc6d6c844d5a763691f86a55ce9517d393c5cab26cd4543dd`;
+- Image 38566400, sha256 `8010fc8e54a71f73a68ba7f8c34f8c09bed929a03f2b713f3619ce38a89f5334`.
+- **v26 на устройстве не проверялся**; проверенный релиз — v25 (31.12.2026), откат на v25/v24.
