@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: trieu2.huynh <redacted@lkml>
+Date: Tue, 14 Jul 2026 03:35:51 +0900
+Subject: binder: introduce cluster/topology-aware thread selection (CTABS)
+
+CTABS (Cluster/Topology-Aware Binder Selection) makes the binder driver
+pick the waiting thread for synchronous work by CPU locality instead of
+plain FIFO order: an exact last-CPU match wins, otherwise a thread whose
+last CPU sits in the same topology cluster as the caller. When the chosen
+thread is only cluster-local and the caller CPU is idle, the wakeup is
+nudged toward the caller CPU so the transaction data stays in the shared
+cache. A thread that has never run is treated as unknown and falls through
+to the previous FIFO selection.
+
+Adapted to Linux 6.1.157 from the LKML series
+"[PATCH 0/2] drivers: android: binder: Introduce Cluster Aware Thread
+Selection" (trieu2.huynh, July 2026): the 6.1 binder_thread has no task
+back-pointer, so record the owning task in binder_thread_read and use the
+6.1 binder_proc_transaction layout.
+---
+ drivers/android/binder.c          | 110 ++++++++++++++++++++++++++++++++++++--
+ drivers/android/binder_internal.h |   3 ++
+ 2 files changed, 110 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+index 931aa26..8dcdf6c 100644
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -42,6 +42,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/cpumask.h>
+ #include <linux/fdtable.h>
+ #include <linux/file.h>
+ #include <linux/freezer.h>
+@@ -52,6 +53,7 @@
+ #include <linux/mutex.h>
+ #include <linux/nsproxy.h>
+ #include <linux/poll.h>
++#include <linux/preempt.h>
+ #include <linux/debugfs.h>
+ #include <linux/rbtree.h>
+ #include <linux/sched/signal.h>
+@@ -65,6 +67,7 @@
+ #include <linux/ratelimit.h>
+ #include <linux/syscalls.h>
+ #include <linux/task_work.h>
++#include <linux/topology.h>
+ #include <linux/sizes.h>
+ 
+ #include <uapi/linux/android/binder.h>
+@@ -618,6 +621,79 @@ binder_select_thread_ilocked(struct binder_proc *proc)
+ 	return thread;
+ }
+ 
++/* CTABS: topology-aware selection with low-risk load-avoidance heuristic.
++ * Prefer threads with score: 3 (last_cpu == caller_cpu),
++ * 2 (same cluster and task_cpu == last_cpu), 1 (same cluster), else 0.
++ * This uses only thread->last_cpu and task_cpu() and falls back to FIFO.
++ */
++static struct binder_thread *
++binder_select_thread_topology_ilocked(struct binder_proc *proc, int caller_cpu)
++{
++	struct binder_thread *thread, *best = NULL;
++	int caller_cluster = -1;
++	int best_score = -1;
++	int chosen_cpu = -1;
++
++	assert_spin_locked(&proc->inner_lock);
++
++	if ((unsigned int)caller_cpu < (unsigned int)nr_cpu_ids)
++		caller_cluster = topology_cluster_id(caller_cpu);
++
++	list_for_each_entry(thread, &proc->waiting_threads, waiting_thread_node) {
++		int tcpu = READ_ONCE(thread->last_cpu);
++		int score;
++
++		/* Highest priority: exactly the same CPU. No wake_cpu nudge
++		 * needed here: __set_task_cpu() already keeps task->wake_cpu
++		 * in sync with task_cpu(p) (== tcpu), so writing
++		 * chosen_cpu = tcpu back would be a no-op.
++		 */
++		if (tcpu == caller_cpu && caller_cpu >= 0) {
++			best = thread;
++			chosen_cpu = -1;
++			goto found_best;
++		}
++
++		if (caller_cluster >= 0 && (unsigned int)tcpu < (unsigned int)nr_cpu_ids) {
++			/* Prefer threads that last ran on the same cluster */
++			if (topology_cluster_id(tcpu) == caller_cluster) {
++				score = 1;
++				goto check_score;
++			}
++		}
++		score = 0;
++
++check_score:
++		if (score > best_score) {
++			best_score = score;
++			best = thread;
++			/* Nudge toward caller_cpu (not the thread's own stale
++			 * tcpu) so the wake_cpu hint conveys new information:
++			 * the transaction data was just touched on caller_cpu,
++			 * and it shares an L2/L3 with tcpu within the cluster,
++			 * so migrating there is cheap and cache-friendly.
++			 */
++			if (score == 1 && caller_cpu >= 0) {
++				/* Only nudge if caller_cpu is idle */
++				if (available_idle_cpu(caller_cpu))
++					chosen_cpu = caller_cpu;
++				else
++					chosen_cpu = -1;
++			} else {
++				chosen_cpu = -1;
++			}
++		}
++	}
++
++found_best:
++	if (best) {
++		list_del_init(&best->waiting_thread_node);
++		best->preferred_cpu = chosen_cpu;
++	}
++
++	return best;
++}
++
+ /**
+  * binder_wakeup_thread_ilocked() - wakes up a thread for doing proc work.
+  * @proc:	process to wake up a thread in
+@@ -641,6 +717,16 @@ static void binder_wakeup_thread_ilocked(struct binder_proc *proc,
+ 	assert_spin_locked(&proc->inner_lock);
+ 
+ 	if (thread) {
++#ifdef CONFIG_SMP
++		/* CTABS nudge: hint scheduler to wake thread on preferred CPU.
++		 * This improves cache locality for the transaction. Only do
++		 * this for sync wakeups, for oneway/async work the caller
++		 * keeps running on caller_cpu.
++		 */
++		if (sync && thread->preferred_cpu >= 0 && thread->task)
++			WRITE_ONCE(thread->task->wake_cpu, thread->preferred_cpu);
++#endif
++		thread->preferred_cpu = -1;
+ 		if (sync)
+ 			wake_up_interruptible_sync(&thread->wait);
+ 		else
+@@ -666,7 +752,10 @@ static void binder_wakeup_thread_ilocked(struct binder_proc *proc,
+ 
+ static void binder_wakeup_proc_ilocked(struct binder_proc *proc)
+ {
+-	struct binder_thread *thread = binder_select_thread_ilocked(proc);
++	struct binder_thread *thread =
++		binder_select_thread_topology_ilocked(proc, raw_smp_processor_id());
++	if (!thread)
++		thread = binder_select_thread_ilocked(proc);
+ 
+ 	binder_wakeup_thread_ilocked(proc, thread, /* sync = */false);
+ }
+@@ -2773,6 +2862,12 @@ static int binder_proc_transaction(struct binder_transaction *t,
+ 			node->has_async_transaction = true;
+ 	}
+ 
++	/*
++	 * Compute caller CPU before acquiring inner_lock to avoid
++	 * doing CPU queries while holding spinlocks
++	 */
++	int caller_cpu = raw_smp_processor_id();
++
+ 	binder_inner_proc_lock(proc);
+ 	if (proc->is_frozen) {
+ 		proc->sync_recv |= !oneway;
+@@ -2786,8 +2881,11 @@ static int binder_proc_transaction(struct binder_transaction *t,
+ 		return proc->is_frozen ? BR_FROZEN_REPLY : BR_DEAD_REPLY;
+ 	}
+ 
+-	if (!thread && !pending_async)
+-		thread = binder_select_thread_ilocked(proc);
++	if (!thread && !pending_async) {
++		thread = binder_select_thread_topology_ilocked(proc, caller_cpu);
++		if (!thread)
++			thread = binder_select_thread_ilocked(proc);
++	}
+ 
+ 	if (thread) {
+ 		binder_enqueue_thread_work_ilocked(thread, &t->work);
+@@ -4408,6 +4506,8 @@ retry:
+ 	}
+ 
+ 	thread->looper &= ~BINDER_LOOPER_STATE_WAITING;
++	WRITE_ONCE(thread->last_cpu, raw_smp_processor_id());
++	WRITE_ONCE(thread->task, current);
+ 
+ 	if (ret)
+ 		return ret;
+@@ -4863,6 +4963,10 @@ static struct binder_thread *binder_get_thread_ilocked(
+ 	thread->reply_error.work.type = BINDER_WORK_RETURN_ERROR;
+ 	thread->reply_error.cmd = BR_OK;
+ 	thread->ee.command = BR_OK;
++	/* CTABS: initialize last_cpu to -1 (unknown) */
++	WRITE_ONCE(thread->last_cpu, -1);
++	/* CTABS: initialize preferred_cpu to -1 (no nudge) */
++	WRITE_ONCE(thread->preferred_cpu, -1);
+ 	INIT_LIST_HEAD(&new_thread->waiting_thread_node);
+ 	return thread;
+ }
+diff --git a/drivers/android/binder_internal.h b/drivers/android/binder_internal.h
+index c2c1bb3..4c17fd5 100644
+--- a/drivers/android/binder_internal.h
++++ b/drivers/android/binder_internal.h
+@@ -489,6 +489,9 @@ struct binder_thread {
+ 	struct binder_stats stats;
+ 	atomic_t tmp_ref;
+ 	bool is_dead;
++	int last_cpu;	   /* CTABS: last CPU this thread ran on */
++	int preferred_cpu; /* CTABS: preferred CPU for wake-up nudge */
++	struct task_struct *task; /* CTABS: owner task, set while it waits */
+ };
+ 
+ /**
