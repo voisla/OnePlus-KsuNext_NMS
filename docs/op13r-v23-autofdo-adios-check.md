@@ -111,3 +111,36 @@ dmesg | grep -i -E 'adios|bore'
 | G750 Boost | KernelSU-модуль, поднимает min GPU freq до 680 МГц в играх; не патч ядра, может увеличить расход | **Не включено** |
 
 **Итог по этим подборкам:** новых патчей для v25 нет. Единственный код, который реально попал бы в Image, — Dynamic Energy Model, но он ломает CRC `em_cpu_get` (стоковый `cpufreq_uag.ko`), а его runtime-API на OP13r никто не вызывает: выигрыш ограничен ускорением `em_cpu_energy()` в hot-path EAS. Остальное — DTS/вендорные модули вне Image-only сборки, выключенные конфиги (KSM/ZSWAP/ZRAM writeback), RFC без ревью (UFS v1) или community-настройки без замеров.
+
+## 7. v25 (31.12.2026): PPS-патч пользователя + оптимизации, фиксы и защиты
+
+Запрос: «...oplus_pps.patch и забудь про цифры и улучши что есть и еще оптимизация и фиксы и защиты». Цифры A/B больше не снимаются; в v25 — 5 новых extra-патчей (0354–0358) и новый CVE из CVE-шага CI. Всего 348 extras (0001–0358). Ветка `v25` = master `ba240e2` + `b2f4e996f41daa2b60b243e9f42e9a12820c9ac9`.
+
+| Патч | Источник | Что даёт на 13R |
+|---|---|---|
+| 0354 `of: full oplus pps charging power in every region` | `Bouteillepleine/OPlus-Kernels_SUSFS_NMS patches/common/oplus_pps.patch`, XxxY 28.12.2026 | PPS 55 Вт во всех регионах. В `oplus-chg-23867-pps.dtsi` PPS 55 Вт есть только у дочернего `oplus,cpa_region_cfg_power_pps` (`oplus,region_id = 0x44 0xA7`), базовый `&oplus_cpa` и остальные регионы — VOOC 80 / PD 18 / QC 18 без PPS. Новый `drivers/of/oplus_pps.c` в `late_initcall` (раньше вендорного `oplus_chg_v2.ko`) читает `oplus_region=` из `/chosen/bootargs`, находит используемый узел (первый дочерний с регионом в `oplus,region_id`, иначе cpa); если список протоколов отличается только большей мощностью PPS — копирует `oplus,default_protocol_list` + `oplus,protocol_list` лучшего узла в используемый через `of_update_property()`. Если `oplus_region=` не задан (регион `0xff`, used=cpa) — PPS всё равно включается. `drivers/of/Makefile`: хунк `@@ -11,6 +11,7 @@` адаптирован (в нашем дереве нет `oplus_usb900.o`). Лог: `oplus_pps: full PPS power in region 0x..`. Риск: другая зарядная политика в регионах, где PPS не было (нагрев/совместимость адаптеров) |
+| 0355 `fs/select: mark poll and select waits TASK_FREEZABLE` | Sadrul Chowdhury, 21.10.2026; часть серии `freeze_without_wakeup` (Linux d10e136e6614, 54407465bca2, 0589f51fe487) | `poll()`/`select()` ждут в `TASK_INTERRUPTIBLE | TASK_FREEZABLE`, `try_to_freeze_tasks()` проверяет `frozen()` раньше `freezing()` — меньше лишних пробуждений при засыпании. Epoll-хунк серии уже в 0175, здесь не дублируется (fs/select.c + kernel/freezer.c) |
+| 0356 `mm: workingset: keep the notes on recently used files` | Bouteillepleine; Linux 7f93ac88ee3b (+ проверка Google) | `if (sc->memcg && !mem_cgroup_kmem_disabled())` в `mm/workingset.c`: при `cgroup.memory=nokmem` не учитывать в лимите shadow-записей страницы вне memcg. `CONFIG_MEMCG_KMEM=y`, `mem_cgroup_kmem_disabled()` в `include/linux/memcontrol.h:1857` есть |
+| 0357 `erofs: keep 64 pages in reserve for decompression` | Bouteillepleine; Linux 0f6273ab4637 | Пул резерва декомпрессии EROFS включается на 64 страницы (256 КБ): `z_erofs_rsv_nrpages = 64`, `module_param_named(reserved_pages, z_erofs_rsv_param)` в `fs/erofs/zutil.c`; `CONFIG_EROFS_FS=y/ZIP=y/PCPU_KTHREAD=y` уже были |
+| 0358 `arm64: tlb: optimize ARM64_WORKAROUND_REPEAT_TLBI` | Mark Rutland; Linux a8f78680ee6b + stable 6.1 59726d4608, 2500ea43d8 (вкл. hyp fixmap) | Эрратум 4118414 (Cortex-X4 — prime-ядро 13R) лечится одним повтором TLBI+DSB на всю пачку инвалидаций, а не на каждую; 6 файлов (tlbflush.h, kvm hyp nvhe/vhe tlb и pgtable, sys_compat.c, nvhe/mm.c), +42/−25. `CONFIG_ARM64_ERRATUM_4118414=y` и `CONFIG_ARM64_WORKAROUND_REPEAT_TLBI=y` в эталоне уже были, Kconfig не менялся |
+
+**Новый CVE (CVE-шаг CI, `kernel_patches/common/cve/6.1` @ main `60d0d9c3`): 0938 — CVE-2026-146208, `net: initialize sk_peer_lock in cloned sockets`** (ff73a2bb558f). `sk_clone_lock()` не переинициализировал `sk_peer_lock`; `getsockopt(SO_PEERCRED)` на клоне мог навсегда занять спинлок (RCU grace periods встают, `accept()` виснет). В v24 этого CVE не было. Extra 0161 с тем же исправлением уже лежал в репозитории и был пропущен guard как дубль применённого CVE-шага. Ручной extra не добавлялся.
+
+**Проверено в CI (run 53028021084, head b2f4e99, success 31.12.2026 19:47:49–20:06:13Z, ~18 мин — 0358 трогает `arch/arm64/include/asm/tlbflush.h`, поэтому широкий пересбор):**
+- Extra guard: `348 patches, unique prefixes and subjects`; 0354–0358 применились в 19:49:46; `CC drivers/of/oplus_pps.o` в сборке.
+- `0938-CVE-2026-146208: applied`; `Skipping 0161-net-initialize-sk_peer_lock-in-cloned-sockets.patch: already applied by CVE step`.
+- KMI: `3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed`; config gate: только `CONFIG_VPNHIDE`; `BORE_RESULT: active at boot`; ADIOS default.
+- Первая попытка (run 53027616890, head 211e6d3) упала: я добавил `bbg_fixes` в `add_bbg.sh`, а репозиторий уже применяет `patches/common/bbg_fixes.patch` в `action.yml` после `add_bbg.sh` → «Reversed (or previously applied) patch detected». Дубль убран, amend → `b2f4e99`.
+
+**Что рассмотрено и не вошло (апстрим `Bouteillepleine/OPlus-Kernels_SUSFS_NMS`):** `oplus_usb900` (поднять SDP 500→900 мА/4500 мВт; в DTS 13R таблицы есть — SDP 2500 мВт / 600 мА, — но это зарядный твик с риском нагрева, не фикс/защита); `oplus_plc` (только v1-драйвер `oplus_chg.ko`, на 13R v2); `alarmtimer_wakeup_time` (устарел, есть 0177–0180); `rndis_host_overflow` (`CONFIG_USB_NET_RNDIS_HOST` не set); `f2fs_old_build_names` (не наш случай); `oplus_game_hooks` (хуки стокового game-tuning); `nintendo_switch2`/`usb_big_iso`/`amneziawg` (opt-in); `arm64_erratum_4118414` (уже в вендоре); `bbg_fixes` (уже в репозитории).
+
+**Известные ограничения:** сборка GKI Image-only (`make_release=false`), вендорные модули и DTS/DTBO не пересобираются; `oplus_chg_v2.ko` загрузится после `late_initcall` и увидит уже обновлённые списки протоколов (логика сверена с вендорным `oplus_chg_cpa.c` v2). **v25 на устройстве не проверялся**; проверенный релиз — v24.
+
+**Как проверить на устройстве:** `dmesg | grep oplus_pps` (строка `full PPS power in region 0x..`); `cat /sys/module/erofs/parameters/reserved_pages` → 64; PPS-адаптер 55 Вт — ток зарядки в `dumpsys battery`; стабильность suspend/resume. Откат — `op13r-v24` (`v24_boot24.img` / `v24_AK3_...zip`).
+
+**Релиз op13r-v25** (target `b2f4e996f41daa2b60b243e9f42e9a12820c9ac9`, опубликован 2026-12-31T20:09:36Z):
+- `v25_boot.img` 201326592, sha256 `d1d8ffc0b6749ba71ce5ae9fc97c7d476c44dc63704b1cf6b824df790b25e0ce` (repack из Image, kernel==src);
+- `v25_AK3_OP13r_android14-6.1.157_KSUN_33780_NMS_1.36.19.zip` 18799932, sha256 `a377a8c7e8fb83da17c2722889b1a00ded022a5aac70ed4af8c7e8fc2f531b8b`;
+- `v25_ReKernel_OP13r_android14-6.1.zip` 15474, sha256 `c7a7d0e7d2cd8cbc042d942a790dfdf9b4a05431860ed807293fa96e33f3d21d` (Re-Kernel v11.7-ac08296, тот же);
+- Image 38566400, sha256 `da3f5de14ad198d35afd3b2478cee3abb5e7c62d915b5e06b336fe4029c6f062` (в v24 — `15289c15…`).
+- Заметки релиза: `tools/v27/rel_v25.md` (7276 байт, 0 mojibake), readback `tools/v27/rel_v25_check.txt`.
