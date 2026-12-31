@@ -1,0 +1,37 @@
+From: Guanghui Yang <3497809730@qq.com>
+Date: Fri, 11 Sep 2026 21:43:41 -0400
+Subject: [PATCH] f2fs: fix dentry folio leak in find_in_level
+
+[ Upstream commit cca7d3e30bf30333314e31bc70b9a739f1342167 ]
+
+find_in_level() gets a dentry page with f2fs_find_data_page() before
+calling find_in_block().  If find_in_block() returns an error, the
+function stores the error in res_page and breaks out of the loop without
+dropping the dentry page.
+
+This leaks the page reference on the find_in_block() error path.  Drop
+the dentry page before returning the error to the caller.
+
+Fixes: 7ad08a58bf67 ("f2fs: Handle casefolding with Encryption")
+Cc: stable@vger.kernel.org
+Reviewed-by: Chao Yu <chao@kernel.org>
+Signed-off-by: Guanghui Yang <3497809730@qq.com>
+Signed-off-by: Jaegeuk Kim <jaegeuk@kernel.org>
+[ Replaced f2fs_folio_put(dentry_folio, false) with f2fs_put_page(dentry_page, 0) for the page-based API. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+---
+ fs/f2fs/dir.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/fs/f2fs/dir.c b/fs/f2fs/dir.c
+index bde2891..83fdb43 100644
+--- a/fs/f2fs/dir.c
++++ b/fs/f2fs/dir.c
+@@ -356,6 +356,7 @@ start_find_bucket:
+ 
+ 		de = find_in_block(dir, dentry_page, fname, &max_slots, use_hash);
+ 		if (IS_ERR(de)) {
++			f2fs_put_page(dentry_page, 0);
+ 			*res_page = ERR_CAST(de);
+ 			de = NULL;
+ 			break;
