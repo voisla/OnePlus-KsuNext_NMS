@@ -1,0 +1,73 @@
+From: Matthias Goergens <matthias.goergens@gmail.com>
+Date: Sun, 27 Dec 2026 20:21:07 +0800
+Subject: [PATCH] mm/mglru: wait for a memcg that is changing its generation
+
+shrink_many() walks the memcgs of the current generation without taking
+memcg_lru.lock. lru_gen_rotate_memcg() takes a memcg off its list, puts it
+on another one and only then advances memcg_lru.seq. In between, the
+current generation can look empty. This is most likely with a single memcg,
+for example the root one on a system that doesn't use cgroups.
+
+If the CPU doing this is a vCPU that gets preempted by the host, the others
+find nothing to reclaim, go through 16 rounds without progress in about
+1 ms, and declare OOM.
+
+The window is short and hard to hit. I saw it once without a delay there,
+in an emulated v6.18.71 guest: a task gave up after 0.5 ms without having
+looked at a single lruvec, with 158794 pages in the oldest generation and
+almost all swap free. It didn't happen in 80 runs of KVM guests without
+this change. With a delay of 10 or 200 ms added in the middle of every
+fourth move, all 60 runs without this change ran out of memory, and none of
+60 with it.
+
+If a walk finds no memcg at all, wait for the lock and walk once more.
+
+Fixes: e4dde56cd208 ("mm: multi-gen LRU: per-node lru_gen_folio lists")
+Signed-off-by: Matthias Goergens <matthias.goergens@gmail.com>
+[ Backported to the vendor mm/vmscan.c 6.1 MGLRU: shrink_many() context adapted and the OnePlus should_memcg_bypass vendor hook kept; logic unchanged. ]
+---
+ mm/vmscan.c |   17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 5af73aa..dd0118c 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -5748,6 +5748,8 @@ static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
+ 	int gen;
+ 	int bin;
+ 	int first_bin;
++	bool found = false;
++	bool waited = false;
+ 	struct lruvec *lruvec;
+ 	struct lru_gen_folio *lrugen = NULL;
+ 	struct mem_cgroup *memcg;
+@@ -5784,6 +5786,8 @@ restart:
+ 		if (bypass)
+ 			continue;
+ 
++		found = true;
++
+ 		rcu_read_unlock();
+ 
+ 		op = shrink_one(lruvec, sc);
+@@ -5814,6 +5818,19 @@ restart:
+ 	bin = get_memcg_bin(bin + 1);
+ 	if (bin != first_bin)
+ 		goto restart;
++
++	/*
++	 * No memcg at all? Then lru_gen_rotate_memcg() may be in the middle of
++	 * moving one. Wait for it and look again, instead of reporting that
++	 * there is nothing to reclaim.
++	 */
++	if (!found && !waited) {
++		waited = true;
++		spin_lock_irq(&pgdat->memcg_lru.lock);
++		gen = get_memcg_gen(pgdat->memcg_lru.seq);
++		spin_unlock_irq(&pgdat->memcg_lru.lock);
++		goto restart;
++	}
+ }
+ 
+ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)

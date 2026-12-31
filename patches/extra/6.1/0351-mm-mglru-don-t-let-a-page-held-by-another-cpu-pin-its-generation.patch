@@ -1,0 +1,77 @@
+From: Matthias Goergens <matthias.goergens@gmail.com>
+Date: Sun, 27 Dec 2026 20:21:06 +0800
+Subject: [PATCH] mm/mglru: don't let a page held by another CPU pin its generation
+
+scan_folios() evicts from the oldest generation that has folios on its
+lists. If isolate_folio() fails because another CPU has cleared PG_lru or
+dropped the last reference, the folio goes back on the same list. If it's
+the only one left there, every further scan picks the same generation,
+finds the same folio and isolates nothing, no matter how many folios the
+younger generations hold.
+
+This normally lasts only until the other CPU gets the lru_lock. But if that
+CPU is a vCPU that got preempted by the host, it can take long enough to
+OOM with most swap free.
+
+The other CPU is typically in folio_end_writeback() ->
+folio_rotate_reclaimable() -> folio_batch_move_lru(), which clears PG_lru
+and then waits for the lru_lock.
+
+On v6.18.71, KVM guests with 768 MB of RAM and a 2.5 GB swap file on ext4
+hit this in 14 of 15 runs. With the same change none of 15 panicked, but
+one was very slow and hadn't finished after 420 s. Mainline scans for
+longer before giving up, so it's rare there, but the futile scans remain:
+with a 200 ms delay between the two steps in every 20th batch, an emulated
+guest made 2,027,216 of them in 253 delays, up to 101,745 in one. With this
+change it made 17 in 262 delays.
+
+Move such a folio to the next generation, like sort_folio() does with
+folios that must not be evicted now. The other CPU still finds it, because
+it looks up the generation under the lru_lock when it takes the folio off
+the list.
+
+Fixes: ac35a4902374 ("mm: multi-gen LRU: minimal implementation")
+Signed-off-by: Matthias Goergens <matthias.goergens@gmail.com>
+[ Backported to the vendor mm/vmscan.c 6.1 MGLRU: scan_folios() uses the 6.1 lrugen layout and the folio_inc_gen(lruvec, folio, false) signature; logic unchanged. ]
+---
+ mm/vmscan.c |   13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index fd95dfb..5af73aa 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -5261,6 +5261,7 @@ static int scan_folios(struct lruvec *lruvec, struct scan_control *sc,
+ {
+ 	int i;
+ 	int gen;
++	int max_gen;
+ 	enum vm_event_item item;
+ 	int sorted = 0;
+ 	int scanned = 0;
+@@ -5275,6 +5276,7 @@ static int scan_folios(struct lruvec *lruvec, struct scan_control *sc,
+ 		return 0;
+ 
+ 	gen = lru_gen_from_seq(lrugen->min_seq[type]);
++	max_gen = lru_gen_from_seq(lrugen->max_seq);
+ 
+ 	for (i = MAX_NR_ZONES; i > 0; i--) {
+ 		LIST_HEAD(moved);
+@@ -5298,6 +5300,17 @@ static int scan_folios(struct lruvec *lruvec, struct scan_control *sc,
+ 			else if (isolate_folio(lruvec, folio, sc)) {
+ 				list_add(&folio->lru, list);
+ 				isolated += delta;
++			} else if (gen != max_gen) {
++				/*
++				 * Raced with another CPU, which needs the
++				 * lru_lock to take this folio off the list.
++				 * Until it gets the lock, don't let the folio
++				 * pin this generation and hide all the younger
++				 * ones from reclaim.
++				 */
++				int new_gen = folio_inc_gen(lruvec, folio, false);
++
++				list_move(&folio->lru, &lrugen->folios[new_gen][type][zone]);
+ 			} else {
+ 				list_move(&folio->lru, &moved);
+ 				skipped += delta;

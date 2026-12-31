@@ -1,0 +1,152 @@
+From: Matthias Goergens <matthias.goergens@gmail.com>
+Date: Sun, 27 Dec 2026 20:21:05 +0800
+Subject: [PATCH] mm/vmscan: wait for a contended rmap lock before giving up on reclaim
+
+folio_check_references() keeps a folio if its rmap lock is contended. All
+anonymous memory of a process can share one anon_vma, and split_folio()
+holds its lock for writing. So while one CPU splits a huge page, the other
+CPUs in reclaim may find the lock contended for every folio they look at.
+They put them all back and declare OOM after 16 rounds without progress.
+
+This happens with a swap file, which can't take a huge page in one piece
+like a swap partition can. It also needs the splitting CPU to be delayed,
+for example because it's a vCPU that got preempted by the host, or because
+it's waiting for such a vCPU to flush its TLB.
+
+KVM guests with 4 vCPUs on one host CPU, 768 MB of RAM and a 2.5 GB swap
+file on ext4 panicked with "System is deadlocked on memory" and most swap
+free in 42 of 60 runs with host time slices of 20 or 100 ms, and in 3 of
+45 with the default of about 3 ms. In most of these panics, the lock was
+contended for the folios that the failing task had put back. With 100 ms
+slices, 28 of 30 runs still panicked with only the next patch, which fixes
+another cause, and 0 of 30 with this one as well.
+
+Keep using trylock at first, to keep latency down, but wait for the lock at
+the last three priorities, where the alternative is to give up. This
+doesn't add a new deadlock: try_to_unmap() already waits for the same lock
+later in shrink_folio_list(), with the same folios locked.
+
+In the test above, this also cuts CPU time by about a third (0.67 of the
+unpatched kernel, 95% confidence interval 0.57-0.79), because reclaim no
+longer keeps rescanning folios whose rmap lock is held by a huge page
+split. With the 4 vCPUs on 4 host CPUs, there was no measurable difference
+(1.01, 0.97-1.10).
+
+Fixes: 6d4675e60135 ("mm: don't be stuck to rmap lock on reclaim path")
+Signed-off-by: Matthias Goergens <matthias.goergens@gmail.com>
+[ Backported to the OnePlus sm8650 android14-6.1 vendor tree (6.1.157): folio_referenced() keeps its exported prototype and CRC and becomes a wrapper around the new internal folio_referenced_try(); the vmscan.c call sites are adapted. No change to the exported ABI. ]
+---
+ include/linux/rmap.h |   10 ++++++++++
+ mm/rmap.c            |   25 +++++++++++++++++++++++--
+ mm/vmscan.c          |   13 +++++++++----
+ 3 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/include/linux/rmap.h b/include/linux/rmap.h
+index cf64d59..4fac670 100644
+--- a/include/linux/rmap.h
++++ b/include/linux/rmap.h
+@@ -361,6 +361,8 @@ static inline int page_try_share_anon_rmap(struct page *page)
+  */
+ int folio_referenced(struct folio *, int is_locked,
+ 			struct mem_cgroup *memcg, unsigned long *vm_flags);
++int folio_referenced_try(struct folio *folio, int is_locked, bool try_lock,
++			struct mem_cgroup *memcg, unsigned long *vm_flags);
+ 
+ void try_to_migrate(struct folio *folio, enum ttu_flags flags);
+ void try_to_unmap(struct folio *, enum ttu_flags flags);
+@@ -483,6 +485,14 @@ static inline int folio_referenced(struct folio *folio, int is_locked,
+ 	return 0;
+ }
+ 
++static inline int folio_referenced_try(struct folio *folio, int is_locked,
++				      bool try_lock, struct mem_cgroup *memcg,
++				      unsigned long *vm_flags)
++{
++	*vm_flags = 0;
++	return 0;
++}
++
+ static inline void try_to_unmap(struct folio *folio, enum ttu_flags flags)
+ {
+ }
+diff --git a/mm/rmap.c b/mm/rmap.c
+index c3097a1..3e6ddd0 100644
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -937,6 +937,28 @@ static bool invalid_folio_referenced_vma(struct vm_area_struct *vma, void *arg)
+  */
+ int folio_referenced(struct folio *folio, int is_locked,
+ 		     struct mem_cgroup *memcg, unsigned long *vm_flags)
++{
++	return folio_referenced_try(folio, is_locked, true, memcg, vm_flags);
++}
++EXPORT_SYMBOL_GPL(folio_referenced);
++
++/**
++ * folio_referenced_try() - Test if the folio was referenced.
++ * @folio: The folio to test.
++ * @is_locked: Caller holds lock on the folio.
++ * @try_lock: Give up if the rmap lock is contended
++ * @memcg: target memory cgroup
++ * @vm_flags: A combination of all the vma->vm_flags which referenced the folio.
++ *
++ * Same as folio_referenced(), but @try_lock selects whether a contended
++ * rmap lock makes the walk give up or wait. The exported
++ * folio_referenced() always tries the lock first, so its ABI is unchanged.
++ *
++ * Return: The number of mappings which referenced the folio. Return -1 if
++ * the function bailed out due to rmap lock contention.
++ */
++int folio_referenced_try(struct folio *folio, int is_locked, bool try_lock,
++			 struct mem_cgroup *memcg, unsigned long *vm_flags)
+ {
+ 	int we_locked = 0;
+ 	struct folio_referenced_arg pra = {
+@@ -947,7 +969,7 @@ int folio_referenced(struct folio *folio, int is_locked,
+ 		.rmap_one = folio_referenced_one,
+ 		.arg = (void *)&pra,
+ 		.anon_lock = folio_lock_anon_vma_read,
+-		.try_lock = true,
++		.try_lock = try_lock,
+ 		.invalid_vma = invalid_folio_referenced_vma,
+ 	};
+ 
+@@ -972,7 +994,6 @@ int folio_referenced(struct folio *folio, int is_locked,
+ 
+ 	return rwc.contended ? -1 : pra.referenced;
+ }
+-EXPORT_SYMBOL_GPL(folio_referenced);
+ 
+ static int page_vma_mkclean_one(struct page_vma_mapped_walk *pvmw)
+ {
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 7d558de..fd95dfb 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -1502,8 +1502,13 @@ static enum folio_references folio_check_references(struct folio *folio,
+ 		return ret;
+ 
+ 	trace_android_vh_folio_trylock_set(folio);
+-	referenced_ptes = folio_referenced(folio, 1, sc->target_mem_cgroup,
+-					   &vm_flags);
++	/*
++	 * Don't wait for a contended rmap lock, to keep the latency down. But
++	 * a CPU that splits a huge page may hold the lock of most of the memory
++	 * there is to reclaim. When about to give up, wait for it.
++	 */
++	referenced_ptes = folio_referenced_try(folio, 1, sc->priority > 2,
++					       sc->target_mem_cgroup, &vm_flags);
+ 	referenced_folio = folio_test_clear_referenced(folio);
+ 	trace_android_vh_get_folio_trylock_result(folio, &trylock_failed);
+ 	if (trylock_failed)
+@@ -2867,8 +2872,8 @@ static void shrink_active_list(unsigned long nr_to_scan,
+ 			goto skip_folio_referenced;
+ 		trace_android_vh_folio_trylock_set(folio);
+ 		/* Referenced or rmap lock contention: rotate */
+-		if (folio_referenced(folio, 0, sc->target_mem_cgroup,
+-				     &vm_flags) != 0) {
++		if (folio_referenced_try(folio, 0, true, sc->target_mem_cgroup,
++					 &vm_flags) != 0) {
+ 			/*
+ 			 * Identify referenced, file-backed active folios and
+ 			 * give them one more trip around the active list. So
