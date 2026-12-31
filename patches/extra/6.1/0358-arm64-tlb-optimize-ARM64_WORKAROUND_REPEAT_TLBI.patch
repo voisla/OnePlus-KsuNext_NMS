@@ -1,0 +1,220 @@
+From: Mark Rutland <mark.rutland@arm.com>
+Date: Thu, 31 Dec 2026 22:00:00 +0300
+Subject: [PATCH] arm64: tlb: Optimize ARM64_WORKAROUND_REPEAT_TLBI
+
+The workaround for erratum 4118414 repeated every TLBI. One extra TLBI and
+DSB after a batch is enough.
+
+Linux a8f78680ee6b, stable 6.1 59726d4608 and 2500ea43d8. Also covers the
+hyp fixmap, which only Android kernels have. The OnePlus 13R has a
+Cortex-X4 prime core, which is covered by this erratum, and the known-good
+config already sets CONFIG_ARM64_ERRATUM_4118414=y and
+CONFIG_ARM64_WORKAROUND_REPEAT_TLBI=y, so no Kconfig change is needed.
+The erratum stays handled while a whole batch of invalidations now costs
+one repeated TLBI and one DSB instead of one per TLBI instruction.
+
+Ported from Bouteillepleine/OPlus-Kernels_SUSFS_NMS
+patches/6.1/arm64_tlbi_repeat_once.patch.
+---
+ 6 files changed, 42 insertions(+), 25 deletions(-)
+
+--- a/arch/arm64/include/asm/tlbflush.h
++++ b/arch/arm64/include/asm/tlbflush.h
+@@ -30,19 +30,11 @@
+  */
+ #define __TLBI_0(op, arg) asm (ARM64_ASM_PREAMBLE			       \
+ 			       "tlbi " #op "\n"				       \
+-		   ALTERNATIVE("nop\n			nop",		       \
+-			       "dsb ish\n		tlbi " #op,	       \
+-			       ARM64_WORKAROUND_REPEAT_TLBI,		       \
+-			       CONFIG_ARM64_WORKAROUND_REPEAT_TLBI)	       \
+ 			    : : )
+ 
+ #define __TLBI_1(op, arg) asm (ARM64_ASM_PREAMBLE			       \
+-			       "tlbi " #op ", %0\n"			       \
+-		   ALTERNATIVE("nop\n			nop",		       \
+-			       "dsb ish\n		tlbi " #op ", %0",     \
+-			       ARM64_WORKAROUND_REPEAT_TLBI,		       \
+-			       CONFIG_ARM64_WORKAROUND_REPEAT_TLBI)	       \
+-			    : : "r" (arg))
++			       "tlbi " #op ", %x0\n"			       \
++			    : : "rZ" (arg))
+ 
+ #define __TLBI_N(op, arg, n, ...) __TLBI_##n(op, arg)
+ 
+@@ -158,6 +150,34 @@
+ #define __TLBI_RANGE_NUM(pages, scale)	\
+ 	((((pages) >> (5 * (scale) + 1)) & TLBI_RANGE_MASK) - 1)
+ 
++#define __repeat_tlbi_sync(op, arg...)						\
++do {										\
++	if (!alternative_has_feature_unlikely(ARM64_WORKAROUND_REPEAT_TLBI))	\
++		break;								\
++	__tlbi(op, ##arg);							\
++	dsb(ish);								\
++} while (0)
++
++/*
++ * Complete broadcast TLB maintenance issued by the host which invalidates
++ * stage 1 information in the host's own translation regime.
++ */
++static inline void __tlbi_sync_s1ish(void)
++{
++	dsb(ish);
++	__repeat_tlbi_sync(vale1is, 0);
++}
++
++/*
++ * Complete broadcast TLB maintenance issued by hyp code which invalidates
++ * stage 1 translation information in any translation regime.
++ */
++static inline void __tlbi_sync_s1ish_hyp(void)
++{
++	dsb(ish);
++	__repeat_tlbi_sync(vale2is, 0);
++}
++
+ /*
+  *	TLB Invalidation
+  *	================
+@@ -239,7 +259,7 @@
+ {
+ 	dsb(ishst);
+ 	__tlbi(vmalle1is);
+-	dsb(ish);
++	__tlbi_sync_s1ish();
+ 	isb();
+ }
+ 
+@@ -251,7 +271,7 @@
+ 	asid = __TLBI_VADDR(0, ASID(mm));
+ 	__tlbi(aside1is, asid);
+ 	__tlbi_user(aside1is, asid);
+-	dsb(ish);
++	__tlbi_sync_s1ish();
+ }
+ 
+ static inline void flush_tlb_page_nosync(struct vm_area_struct *vma,
+@@ -269,7 +289,7 @@
+ 				  unsigned long uaddr)
+ {
+ 	flush_tlb_page_nosync(vma, uaddr);
+-	dsb(ish);
++	__tlbi_sync_s1ish();
+ }
+ 
+ /*
+@@ -357,7 +377,7 @@
+ 		}
+ 		scale++;
+ 	}
+-	dsb(ish);
++	__tlbi_sync_s1ish();
+ }
+ 
+ static inline void flush_tlb_range(struct vm_area_struct *vma,
+@@ -386,7 +406,7 @@
+ 	dsb(ishst);
+ 	for (addr = start; addr < end; addr += 1 << (PAGE_SHIFT - 12))
+ 		__tlbi(vaale1is, addr);
+-	dsb(ish);
++	__tlbi_sync_s1ish();
+ 	isb();
+ }
+ 
+@@ -400,7 +420,7 @@
+ 
+ 	dsb(ishst);
+ 	__tlbi(vaae1is, addr);
+-	dsb(ish);
++	__tlbi_sync_s1ish();
+ 	isb();
+ }
+ #endif
+--- a/arch/arm64/kvm/hyp/nvhe/tlb.c
++++ b/arch/arm64/kvm/hyp/nvhe/tlb.c
+@@ -147,7 +147,7 @@
+ 	 */
+ 	dsb(ish);
+ 	__tlbi(vmalle1is);
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ 	isb();
+ 
+ 	/*
+@@ -185,7 +185,7 @@
+ 	enter_vmid_context(mmu, &cxt);
+ 
+ 	__tlbi(vmalls12e1is);
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ 	isb();
+ 
+ 	exit_vmid_context(&cxt);
+@@ -223,5 +223,5 @@
+ 	if (icache_is_vpipt())
+ 		asm volatile("ic ialluis");
+ 
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ }
+--- a/arch/arm64/kvm/hyp/pgtable.c
++++ b/arch/arm64/kvm/hyp/pgtable.c
+@@ -431,7 +431,7 @@
+ 		data->unmapped += granule;
+ 	}
+ 
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ 	isb();
+ 	mm_ops->put_page(ptep);
+ 
+--- a/arch/arm64/kvm/hyp/vhe/tlb.c
++++ b/arch/arm64/kvm/hyp/vhe/tlb.c
+@@ -105,7 +105,7 @@
+ 	 */
+ 	dsb(ish);
+ 	__tlbi(vmalle1is);
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ 	isb();
+ 
+ 	__tlb_switch_to_host(&cxt);
+@@ -121,7 +121,7 @@
+ 	__tlb_switch_to_guest(mmu, &cxt);
+ 
+ 	__tlbi(vmalls12e1is);
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ 	isb();
+ 
+ 	__tlb_switch_to_host(&cxt);
+@@ -159,5 +159,5 @@
+ 	if (icache_is_vpipt())
+ 		asm volatile("ic ialluis");
+ 
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ }
+--- a/arch/arm64/kernel/sys_compat.c
++++ b/arch/arm64/kernel/sys_compat.c
+@@ -37,7 +37,7 @@
+ 			 * We pick the reserved-ASID to minimise the impact.
+ 			 */
+ 			__tlbi(aside1is, __TLBI_VADDR(0, 0));
+-			dsb(ish);
++			__tlbi_sync_s1ish();
+ 		}
+ 
+ 		ret = caches_clean_inval_user_pou(start, start + chunk);
+--- a/arch/arm64/kvm/hyp/nvhe/mm.c
++++ b/arch/arm64/kvm/hyp/nvhe/mm.c
+@@ -344,7 +344,7 @@
+ 	 */
+ 	dsb(ishst);
+ 	__tlbi_level(vale2is, __TLBI_VADDR(addr, 0), (KVM_PGTABLE_MAX_LEVELS - 1));
+-	dsb(ish);
++	__tlbi_sync_s1ish_hyp();
+ 	isb();
+ }
+ 

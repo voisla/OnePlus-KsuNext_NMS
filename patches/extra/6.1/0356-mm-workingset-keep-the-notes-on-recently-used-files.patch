@@ -1,0 +1,33 @@
+From: Bouteillepleine <76688492+Bouteillepleine@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:00:00 +0300
+Subject: [PATCH] mm: workingset: keep the notes on recently used files
+
+Linux 7f93ac88ee3b, with the check Google uses on 5.15 and 6.1. The phones boot
+with cgroup.memory=nokmem, so one list holds the notes of all apps, but its
+limit came from the few pages outside the app groups. Most notes were thrown
+away and files in use dropped again.
+
+On this tree CONFIG_MEMCG_KMEM=y is set and mem_cgroup_kmem_disabled() is
+available in include/linux/memcontrol.h, so the extra check builds as is.
+
+Ported from Bouteillepleine/OPlus-Kernels_SUSFS_NMS
+patches/6.1/workingset_nokmem.patch.
+---
+ mm/workingset.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+--- a/mm/workingset.c
++++ b/mm/workingset.c
+@@ -624,7 +624,11 @@
+ 	 * PAGE_SIZE / xa_nodes / node_entries * 8 / PAGE_SIZE
+ 	 */
+ #ifdef CONFIG_MEMCG
+-	if (sc->memcg) {
++	/*
++	 * Without kmem accounting all shadow nodes are on one list for the whole
++	 * NUMA node and only the root memcg gets here: compare with the node's pages.
++	 */
++	if (sc->memcg && !mem_cgroup_kmem_disabled()) {
+ 		struct lruvec *lruvec;
+ 		int i;
+ 		/* FIXME: chp doesn't care? */

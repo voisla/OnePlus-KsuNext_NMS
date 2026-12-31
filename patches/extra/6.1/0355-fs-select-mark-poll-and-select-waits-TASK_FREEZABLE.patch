@@ -1,0 +1,55 @@
+From: Sadrul Chowdhury <sadrul@google.com>
+Date: Wed, 21 Oct 2026 12:25:42 +0000
+Subject: [PATCH] fs/select: mark poll and select waits TASK_FREEZABLE
+
+During system suspend (freeze_processes) and resume (thaw_processes),
+threads blocked in poll() and select() sleep in TASK_INTERRUPTIBLE and
+the freezer has to wake each of them with a synthetic signal only to put
+them into TASK_FROZEN, then wake all of them again on resume just to go
+back to sleep. Marking the wait TASK_FREEZABLE lets the freezer freeze
+them directly without that wakeup storm.
+
+Together with the reorder in try_to_freeze_tasks() below, this is the
+poll/select and freezer part of Linux d10e136e6614, 54407465bca2 and
+0589f51fe487 (Samuel Wu). The epoll hunk from the same series is already
+carried by 0175-fs-epoll-mark-epoll_wait-tasks-TASK_FREEZABLE.patch, so it
+is not repeated here.
+
+Ported from Bouteillepleine/OPlus-Kernels_SUSFS_NMS
+patches/6.1/freeze_without_wakeup.patch.
+---
+ fs/select.c      | 4 ++--
+ kernel/freezer.c | 2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+--- a/fs/select.c
++++ b/fs/select.c
+@@ -601,7 +601,7 @@
+ 			to = &expire;
+ 		}
+ 
+-		if (!poll_schedule_timeout(&table, TASK_INTERRUPTIBLE,
++		if (!poll_schedule_timeout(&table, TASK_INTERRUPTIBLE | TASK_FREEZABLE,
+ 					   to, slack))
+ 			timed_out = 1;
+ 	}
+@@ -959,7 +959,7 @@
+ 			to = &expire;
+ 		}
+ 
+-		if (!poll_schedule_timeout(wait, TASK_INTERRUPTIBLE, to, slack))
++		if (!poll_schedule_timeout(wait, TASK_INTERRUPTIBLE | TASK_FREEZABLE, to, slack))
+ 			timed_out = 1;
+ 	}
+ 	return count;
+--- a/kernel/freezer.c
++++ b/kernel/freezer.c
+@@ -164,7 +164,7 @@
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&freezer_lock, flags);
+-	if (!freezing(p) || frozen(p) || __freeze_task(p)) {
++	if (frozen(p) || !freezing(p) || __freeze_task(p)) {
+ 		spin_unlock_irqrestore(&freezer_lock, flags);
+ 		return false;
+ 	}
