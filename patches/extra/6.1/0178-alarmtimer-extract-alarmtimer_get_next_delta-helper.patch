@@ -1,0 +1,115 @@
+From: Samuel Wu <wusamuel@google.com>
+Date: Mon, 30 Nov 2026 22:13:06 -0800
+Subject: [PATCH 2/4] alarmtimer: Extract alarmtimer_get_next_delta() helper
+
+Add a small helper, alarmtimer_get_next_delta(), that does the lookup of
+the soonest alarm, and returns the delta time to it. Additionally, use
+KTIME_MAX instead of 0 as the sentinel value which means "no alarm queued",
+so expiries of 0 delta can be handled.
+
+Behaviorally, this means that a delta of exactly 0 returned with no RTC
+alarm set. Now, it returns -EBUSY.
+
+Signed-off-by: Samuel Wu <wusamuel@google.com>
+Acked-by: John Stultz <jstultz@google.com>
+---
+ kernel/time/alarmtimer.c | 67 ++++++++++++++++++++++++++++++++++++++++++++++---------------------
+ 1 file changed, 46 insertions, 21 deletions
+
+diff --git a/kernel/time/alarmtimer.c b/kernel/time/alarmtimer.c
+--- a/kernel/time/alarmtimer.c
++++ b/kernel/time/alarmtimer.c
+@@ -247,6 +247,42 @@
+ 	return true;
+ }
+ 
++/*
++ * Return the delta to the soonest queued alarm, or KTIME_MAX if none is queued.
++ * expires and type are written only when returning a value < KTIME_MAX.
++ */
++static ktime_t alarmtimer_get_next_delta(ktime_t *expires, int *type)
++{
++	ktime_t min = KTIME_MAX;
++	int i;
++
++	for (i = 0; i < ALARM_NUMTYPE; i++) {
++		struct alarm_base *base = &alarm_bases[i];
++		struct timerqueue_node *next;
++		ktime_t next_expires;
++		ktime_t delta;
++		unsigned long flags;
++
++		spin_lock_irqsave(&base->lock, flags);
++		next = timerqueue_getnext(&base->timerqueue);
++		if (next)
++			next_expires = next->expires;
++		spin_unlock_irqrestore(&base->lock, flags);
++		if (!next)
++			continue;
++		delta = ktime_sub(next_expires, base->get_ktime());
++		if (delta < min) {
++			min = delta;
++			if (expires)
++				*expires = next_expires;
++			if (type)
++				*type = i;
++		}
++	}
++
++	return min;
++}
++
+ /**
+  * alarmtimer_suspend - Suspend time callback
+  * @dev: unused
+@@ -258,14 +294,14 @@
+  */
+ static int alarmtimer_suspend(struct device *dev)
+ {
+-	ktime_t min, now, expires;
+-	int i, ret, type;
++	ktime_t min, now, expires, delta, next_expires;
++	int ret, type = 0, next_type = 0;
+ 	struct rtc_device *rtc;
+ 	unsigned long flags;
+ 	struct rtc_time tm;
+ 
+ 	spin_lock_irqsave(&freezer_delta_lock, flags);
+-	min = freezer_delta;
++	min = freezer_delta ?: KTIME_MAX;
+ 	expires = freezer_expires;
+ 	type = freezer_alarmtype;
+ 	freezer_delta = 0;
+@@ -276,25 +312,14 @@
+ 	if (!rtc)
+ 		return 0;
+ 
+-	/* Find the soonest timer to expire*/
+-	for (i = 0; i < ALARM_NUMTYPE; i++) {
+-		struct alarm_base *base = &alarm_bases[i];
+-		struct timerqueue_node *next;
+-		ktime_t delta;
+-
+-		spin_lock_irqsave(&base->lock, flags);
+-		next = timerqueue_getnext(&base->timerqueue);
+-		spin_unlock_irqrestore(&base->lock, flags);
+-		if (!next)
+-			continue;
+-		delta = ktime_sub(next->expires, base->get_ktime());
+-		if (!min || (delta < min)) {
+-			expires = next->expires;
+-			min = delta;
+-			type = i;
+-		}
++	/* Find the soonest timer to expire */
++	delta = alarmtimer_get_next_delta(&next_expires, &next_type);
++	if (delta < min) {
++		min = delta;
++		expires = next_expires;
++		type = next_type;
+ 	}
+-	if (min == 0)
++	if (min == KTIME_MAX)
+ 		return 0;
+ 
+ 	if (alarmtimer_wakeup_if_soon(dev, min))
