@@ -45,7 +45,7 @@
 
 ## 3. Итог
 
-- Из присланного списка **новых патчей для v24 нет**: всё либо уже в вендорном дереве/конфиге, либо не применимо к 6.1, либо требует крупных рискованных бэкпортов (UCLAMP sum aggregation, MGLRU exec-folio, per-VMA, Propeller).
+- Из первого списка кандидатов новых патчей не было: всё либо уже в вендорном дереве/конфиге, либо не применимо к 6.1, либо требует крупных рискованных бэкпортов (UCLAMP sum aggregation, MGLRU exec-folio, per-VMA, Propeller). Вторая подборка добавила один патч — 0353, см. раздел 5.
 - v23 остаётся последней проверенной на устройстве версией; доказанного выигрыша в холодном запуске/автономности среди новых пунктов нет.
 - AutoFDO, ADIOS, BORE, MLGO в v23 собраны, включены по умолчанию и не конфликтуют с extra-патчами.
 
@@ -58,3 +58,32 @@ dmesg | grep -i -E 'adios|bore'
 ```
 
 Для замера эффекта нужен A/B на двух ядрах (v23 с ADIOS/AutoFDO и то же ядро без них) на одном сценарии — например, холодный запуск приложений при фоновой записи.
+
+## 5. Вторая подборка кандидатов (31.12.2026) и v24
+
+Проверено по вендорному дереву OnePlusOSS/android_kernel_common_oneplus_sm8650 @ `7a7ae28e` (6.1.157), по extra-серии v23 (0001–0352) и внешнему kernel_patches @ `60d0d9c` (в `common/cve/6.1` 51 патч, CVE-2026-63816 среди них нет).
+
+| Кандидат | Что в дереве / extras v23 | Вердикт |
+|---|---|---|
+| F2FS: GC plug flush | extra 0349 (v22), 5 хунков в `fs/f2fs/gc.c` | Уже в v23 |
+| F2FS: write_end_io UAF (CVE-2026-31715) | extras 0172 (Chao Yu) и 0173 (Yongpeng Yang) — оба фикса в `f2fs_write_end_io()` | Уже в v23 |
+| F2FS: dentry folio leak (CVE-2026-89837) | extra 0348 (`find_in_level`) | Уже в v23 |
+| F2FS: atomic_inode UAF (CVE-2026-63816) | В вендоре `gc.c:1177,1270` берут `F2FS_I(inode)->atomic_inode->i_mapping` без ссылки, `inode.c:876` очищает `atomic_inode` без `i_sem`; CVE-шаг CI этот CVE не применяет | **Добавлен extra 0353, ветка v24** |
+| vmscan: не крутить locked folios в хвост LRU (Xiang Liu, 27.12.2026) | Лечит регрессию `664208a30604` («put rotation-missed folios at the LRU tail»); её и `do_rotate` в вендорном classic LRU нет. В MGLRU `evict_folios()` уже исключает `folio_test_locked()` из retry (`vmscan.c:5478`); MGLRU-аналог из обсуждения — про MGLRU-FG в новых ядрах | Не применимо: −21,7% `pgrotate_file` к нашей конфигурации (MGLRU) не относятся |
+| OOM при свободном swap (Matthias Goergens, 3 патча) | extras 0350–0352 уже в v23: 0350 — ожидание rmap-lock в classic reclaim (`folio_referenced` остался обёрткой, CRC не менялся), 0351 и 0352 — MGLRU (`scan_folios`, `shrink_many`) | Уже в v23 |
+| Binder Alloc RFC v5 (spinlock + install_mutex) | В вендоре `binder_alloc.h:99` один `struct mutex mutex`, полей RFC нет; сам патч — RFC, не в mainline | Не включён: RFC, нужны адаптация и ревью |
+| ZRAM preemption fix (Barry Song RFC) | В вендоре `zcomp_stream_get/put` (`zcomp.c:106-115`) на обычном 6.1 `local_lock`, патча нет | Не включён: RFC, нет A/B |
+| ZRAM Multi-Compression (ZRAM_MULTI_COMP) | В вендорном zram нет ни Kconfig-опции, ни кода recompression | Не включён: крупный порт с пользовательской частью |
+| ZRAM multi-page compression RFC v6 | Вендорный zram page-based, 13 файлов, RFC | Отложено |
+| zsmalloc object-alloc-API (11 патчей, mm-stable) | В вендоре старый API (`handle_cachep`, `zs_malloc`); менять его нужно вместе с zram/zswap | Отложено: крупный риск без доказанного выигрыша |
+| EROFS: short-lived pages из reserved pool first | Уже в вендоре: `zdata.c:245` (`z_erofs_bvec_enqueue`) и `1531` (`z_erofs_fill_bio_vec`) передают `tryrsv=true` в `__erofs_allocpage()`, как в upstream `79f504a2cd` (6.12, Chunhai Guo); `erofs_allocpage()` в `zdata.c:609` — не short-lived путь | Уже в дереве |
+| ANDROID: mm: хук `android_vh_isolate_folio_type` (`3240c9f88e3a`, qiwu.chen, 27.01.2026) | Уже в вендоре: вызов в `isolate_folios()` (`vmscan.c:5404`); `trace_android_vh_tune_swappiness()` уже есть в `get_swappiness()` (3548) и `get_scan_count()` (3262) | Уже в дереве |
+| MGLRU-FG | Разбирали ранее: 149 коммитов, 66 файлов, правка `android/abi_gki_aarch64.stg` +212/−2 | Отложено |
+| ZSMalloc deferred compaction, MGLRU reclaim loop | В подборке отмечены как не рекомендуемые; доказательств выигрыша нет | Не включены |
+
+### extra 0353 и v24
+
+- Патч: `patches/extra/6.1/0353-f2fs-atomic-fix-uaf-issue-on-f2fs-inode-info-atomic-inode.patch` — upstream `e0288584baa5` (Chao Yu, 21.05.2026, 2 файла, +50/−11, Fixes `3db1de0e582c` и `f18d00769336`). Код и diff совпадают с Android14-6.1 `BACKPORT: FROMGIT` `83f1262811ad`; diff переснят по вендорным файлам, номера строк вендорные.
+- Суть: в `ra_data_block()` и `move_data_block()` перед использованием `F2FS_I(inode)->atomic_inode->i_mapping` берутся `i_sem` на чтение и `igrab(atomic_inode)` (если ссылка не взялась — `-EBUSY`); в `f2fs_evict_inode()` поля `cow_inode`/`atomic_inode` очищаются под `i_sem` на запись; ссылка отпускается на всех выходах через `out_iput`.
+- Проверки без телефона: guard — 343 патча, префиксы и темы уникальны; `patch -p1 --forward -F0` по свежим вендорным `gc.c`, `inode.c`, `f2fs.h` — чисто; после 0349 — тоже чисто (offset 4 строки). Других extra-патчей, трогающих `fs/f2fs/inode.c`, нет; `fs/f2fs/gc.c` трогает только 0349, пересечения хунков нет.
+- Ветка `v24`: `bf4a27e` поверх master `7e19577`, в ней только 0353. CI run `53020656161` запущен 31.12.2026; итог сборки дописывается после завершения.
