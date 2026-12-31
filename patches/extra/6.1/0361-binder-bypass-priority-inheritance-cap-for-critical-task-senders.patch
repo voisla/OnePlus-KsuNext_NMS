@@ -1,0 +1,47 @@
+From: John Galt <johngaltfirstrun@gmail.com>
+Date: Tue, 21 Jul 2026 17:22:21 -0400
+Subject: [PATCH] binder: bypass priority inheritance cap for critical task senders
+
+When a critical task (oom_score_adj <= -900) sends a binder transaction,
+its priority can be lowered by two mechanisms: RT priorities are capped
+to SCHED_NORMAL nice 0 when the node does not inherit RT, and
+binder_set_priority() verifies the change through
+binder_do_set_priority(). Both cost round-trip latency for the most
+important senders. Keep the RT priority for critical senders and set it
+with verification disabled, matching the vendor hooks behaviour of
+trace_android_vh_binder_set_priority / trace_android_vh_binder_priority_skip.
+
+Uses task_is_critical() and CRITICAL_OOM_SCORE_ADJ added by extra 0360
+(binder: force sync wakeup for critical task transactions), so apply 0360
+first.
+
+Ported from YAAP/kernel_oneplus_sm8650 sixteen 3106fbd1ac7a, adapted to
+the vendor binder.c context.
+---
+ drivers/android/binder.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -854,7 +854,8 @@
+ 	if (skip)
+ 		return;
+ 
+-	if (!node->inherit_rt && is_rt_policy(desired.sched_policy)) {
++	if (!task_is_critical() &&
++	    !node->inherit_rt && is_rt_policy(desired.sched_policy)) {
+ 		desired.prio = NICE_TO_PRIO(0);
+ 		desired.sched_policy = SCHED_NORMAL;
+ 	}
+@@ -891,7 +892,10 @@
+ 	}
+ 	spin_unlock(&thread->prio_lock);
+ 
+-	binder_set_priority(thread, &desired);
++	if (task_is_critical())
++		binder_do_set_priority(thread, &desired, false);
++	else
++		binder_set_priority(thread, &desired);
+ 	trace_android_vh_binder_set_priority(t, task);
+ }
+ 
