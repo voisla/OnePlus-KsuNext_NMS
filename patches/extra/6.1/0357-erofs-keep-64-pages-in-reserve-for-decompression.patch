@@ -1,0 +1,44 @@
+From: Bouteillepleine <76688492+Bouteillepleine@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:00:00 +0300
+Subject: [PATCH] erofs: keep 64 pages in reserve for decompression
+
+The pool of Linux 0f6273ab4637 is in the tree, but its size is 0. 64 pages
+cover 95% of the cases in its test. The reserved_pages parameter reads as on
+the stock kernel and still sets the size from the command line.
+
+The reserved pages are decompression buffers EROFS can allocate without
+reclaiming pages from the rest of the system, which removes latencies when
+memory is tight. CONFIG_EROFS_FS=y, CONFIG_EROFS_FS_ZIP=y and the per-CPU
+kthread options are already enabled on OP13r.
+
+Ported from Bouteillepleine/OPlus-Kernels_SUSFS_NMS
+patches/6.1/erofs_reserved_pages.patch.
+---
+ fs/erofs/zutil.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+--- a/fs/erofs/zutil.c
++++ b/fs/erofs/zutil.c
+@@ -15,10 +15,10 @@
+ 
+ static struct z_erofs_gbuf *z_erofs_gbufpool, *z_erofs_rsvbuf;
+ static unsigned int z_erofs_gbuf_count, z_erofs_gbuf_nrpages,
+-		z_erofs_rsv_nrpages;
++		z_erofs_rsv_param, z_erofs_rsv_nrpages = 64;
+ 
+ module_param_named(global_buffers, z_erofs_gbuf_count, uint, 0444);
+-module_param_named(reserved_pages, z_erofs_rsv_nrpages, uint, 0444);
++module_param_named(reserved_pages, z_erofs_rsv_param, uint, 0444);
+ 
+ static atomic_long_t erofs_global_shrink_cnt;	/* for all mounted instances */
+ /* protected by 'erofs_sb_list_lock' */
+@@ -128,6 +128,9 @@
+ 		total = min(z_erofs_gbuf_count, total);
+ 	z_erofs_gbuf_count = total;
+ 
++	if (z_erofs_rsv_param)
++		z_erofs_rsv_nrpages = z_erofs_rsv_param;
++
+ 	/* The last (special) global buffer is the reserved buffer */
+ 	total += !!z_erofs_rsv_nrpages;
+ 

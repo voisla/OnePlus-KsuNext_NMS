@@ -1,0 +1,184 @@
+From: XxxY
+Date: Mon, 28 Dec 2026 12:00:00 +0200
+Subject: [PATCH] of: full OPlus PPS charging power in every region
+
+Some phones give PPS chargers their full power only in a few regions.
+The DT of the OnePlus 13R (oplus-chg-23867-pps.dtsi) lists PPS 55 W only
+in the region child node (region ids 0x44 and 0xA7), while the base
+oplus,cpa node and every other region stay at PD 18 W / VOOC 80 W without
+PPS. When the two protocol lists differ in PPS power only, copy the fuller
+list onto the node the charger driver actually uses for this boot.
+
+The charger driver (oplus_chg_cpa.c, vendor module oplus_chg_v2.ko) takes
+the first child of the cpa node whose byte array oplus,region_id contains
+the value of oplus_region= from the kernel command line, or the cpa node
+itself when no child matches, and reads oplus,protocol_list and
+oplus,default_protocol_list from that node in its probe. The helper runs
+in late_initcall, before the module can load, reads the same bootarg and
+copies both properties from the best matching list whose non-PPS entries
+are identical to the ones in use. Nothing is changed when any other
+protocol differs or when PPS power is not higher.
+
+Ported from Bouteillepleine/OPlus-Kernels_SUSFS_NMS
+patches/common/oplus_pps.patch (XxxY, 28.12.2026); the drivers/of/Makefile
+context is adapted to this tree, which does not carry oplus_usb900.o.
+---
+ drivers/of/Makefile    |   1 +
+ drivers/of/oplus_pps.c | 137 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 138 insertions(+)
+ create mode 100644 drivers/of/oplus_pps.c
+
+--- a/drivers/of/Makefile
++++ b/drivers/of/Makefile
+@@ -11,6 +11,7 @@
+ obj-$(CONFIG_OF_RESERVED_MEM) += of_reserved_mem.o
+ obj-$(CONFIG_OF_RESOLVE)  += resolver.o
+ obj-$(CONFIG_OF_OVERLAY) += overlay.o
++obj-$(CONFIG_ARM64) += oplus_pps.o
+ obj-$(CONFIG_OF_NUMA) += of_numa.o
+ 
+ ifdef CONFIG_KEXEC_FILE
+
+diff --git a/drivers/of/oplus_pps.c b/drivers/of/oplus_pps.c
+new file mode 100644
+index 000000000..db8778168
+--- /dev/null
++++ b/drivers/of/oplus_pps.c
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Full PPS charging power in every region. */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++
++#define PPS		2	/* CHG_PROTOCOL_PPS */
++#define PROTOCOLS	6
++#define REGIONS_MAX	16
++#define NO_REGION	0xff
++
++static const char list[] = "oplus,protocol_list";
++static const char default_list[] = "oplus,default_protocol_list";
++
++static u8 __init pps_region(void)
++{
++	const char *args;
++	char *str;
++	int id;
++
++	if (of_property_read_string(of_chosen, "bootargs", &args))
++		return NO_REGION;
++	str = strstr(args, "oplus_region=");
++	if (!str)
++		return NO_REGION;
++	str += strlen("oplus_region=");
++	return get_option(&str, &id) == 1 ? id : NO_REGION;
++}
++
++static bool __init pps_has_region(struct device_node *np, u8 region)
++{
++	int len;
++	const u8 *ids = of_get_property(np, "oplus,region_id", &len);
++
++	return ids && len > 0 && region != NO_REGION &&
++	       memchr(ids, region, min(len, REGIONS_MAX));
++}
++
++static bool __init pps_read(struct device_node *np, u32 *watt)
++{
++	int cells = of_property_count_u32_elems(np, list);
++	u32 type, w;
++	int i;
++
++	if (cells <= 0 || cells % 2 || cells / 2 > PROTOCOLS ||
++	    !of_find_property(np, default_list, NULL))
++		return false;
++
++	memset(watt, 0, PROTOCOLS * sizeof(*watt));
++	for (i = 0; i < cells; i += 2) {
++		if (of_property_read_u32_index(np, list, i, &type) ||
++		    of_property_read_u32_index(np, list, i + 1, &w) ||
++		    type >= PROTOCOLS)
++			return false;
++		watt[type] = w;
++	}
++	return true;
++}
++
++/* The same list with more PPS power. Any other difference is other hardware. */
++static bool __init pps_better(const u32 *have, const u32 *other)
++{
++	int i;
++
++	for (i = 0; i < PROTOCOLS; i++)
++		if (i != PPS && have[i] != other[i])
++			return false;
++	return other[PPS] > have[PPS];
++}
++
++static int __init pps_copy(struct device_node *to, struct device_node *from,
++			   const char *name)
++{
++	struct property *old = of_find_property(from, name, NULL);
++	struct property *new = kzalloc(sizeof(*new), GFP_KERNEL);
++	int ret = -ENOMEM;
++
++	if (!new)
++		return ret;
++	new->name = kstrdup(name, GFP_KERNEL);
++	new->value = kmemdup(old->value, old->length, GFP_KERNEL);
++	new->length = old->length;
++	if (new->name && new->value)
++		ret = of_update_property(to, new);
++	if (ret) {
++		kfree(new->name);
++		kfree(new->value);
++		kfree(new);
++	}
++	return ret;
++}
++
++static bool __init pps_unlock(struct device_node *cpa, u8 region)
++{
++	struct device_node *np, *used = NULL, *best = NULL;
++	u32 have[PROTOCOLS], other[PROTOCOLS];
++
++	/* The charger driver takes the first child that lists the region. */
++	for_each_child_of_node(cpa, np)
++		if (!used && pps_has_region(np, region))
++			used = np;
++	if (!used)
++		used = cpa;
++	if (!pps_read(used, have))
++		return false;
++
++	if (pps_read(cpa, other) && pps_better(have, other)) {
++		best = cpa;
++		have[PPS] = other[PPS];
++	}
++	for_each_child_of_node(cpa, np) {
++		if (of_find_property(np, "oplus,region_id", NULL) &&
++		    pps_read(np, other) && pps_better(have, other)) {
++			best = np;
++			have[PPS] = other[PPS];
++		}
++	}
++
++	return best && !pps_copy(used, best, default_list) &&
++	       !pps_copy(used, best, list);
++}
++
++/* Must run before the charger modules probe. */
++static int __init oplus_pps_init(void)
++{
++	struct device_node *np;
++	u8 region = pps_region();
++
++	for_each_node_with_property(np, "oplus,region_id")
++		if (np->parent && pps_unlock(np->parent, region))
++			pr_info("oplus_pps: full PPS power in region 0x%02x\n",
++				region);
++	return 0;
++}
++late_initcall(oplus_pps_init);
