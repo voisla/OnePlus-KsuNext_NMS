@@ -1031,7 +1031,11 @@ runs:
           fi
           [ -n "$r" ] || { echo "::error::$n does not apply to this tree"; exit 1; }
           echo "$n: $r"
-          printf '%s\t%s\t%s\n' "${n#*-}" "$r" "$(sed -n 's/^Subject: //p' "$D/$n.patch" | head -1)" >> "$RUNNER_TEMP/cve_results.txt"
+          # Record the full (unfolded) Subject: a header folded over two lines
+          # used to be cut at the first line, which broke subject matching
+          # against the extra patch series (extra_patch_guard.py --plan).
+          subj=$(awk '/^Subject:/{s=$0; sub(/^Subject:[ \t]*/,"",s); while ((getline l) > 0) { if (l ~ /^[ \t]+[^ \t]/) { sub(/^[ \t]+/," ",l); s=s l } else break } print s; exit}' "$D/$n.patch")
+          printf '%s\t%s\t%s\n' "${n#*-}" "$r" "$subj" >> "$RUNNER_TEMP/cve_results.txt"
         done
 
     - name: Apply fixes without a CVE number
@@ -1515,8 +1519,7 @@ runs:
           # susfs eb82180 strips these at link time by name PREFIX; its list has a
           # bare "g", which drops ~2k kernel g* symbols (OPlus kprobes, oops traces).
           [KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS]=n
-          # v8: no "susfs:" lines in the kernel ring buffer / logd.
-          [KSU_SUSFS_ENABLE_LOG]=n
+          [KSU_SUSFS_ENABLE_LOG]=y
           # Added by susfs on 2026-11-01, upstream default y. Hides user-defined
           # uids from getpriority/setpriority/ioprio_get/ioprio_set for uid >=
           # 10000 -- the same oracle NoMount already closes with uidconceal and
@@ -2140,10 +2143,6 @@ runs:
         CONFIG_GDB_SCRIPTS=n
         CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
         CONFIG_RCU_NOCB_CPU_DEFAULT_ALL=y
-        CONFIG_KFENCE=n
-        CONFIG_WQ_WATCHDOG=n
-        CONFIG_IKCONFIG_PROC=n
-        CONFIG_CONSOLE_LOGLEVEL_DEFAULT=4
         EOF
         # Battery: GKI ships RCU lazy callbacks compiled in but off by default. With
         # all CPUs offloaded to rcuo kthreads, flip the default on so call_rcu()
@@ -2674,9 +2673,32 @@ runs:
         # stay stock: their files lack the context these patches expect.
         if [ "${OP_MODEL:-}" = "OP13r" ]; then
           if [ -d "$EXTRA_PATCH_DIR" ]; then
+            # The external kernel_patches repo moves on its own and sometimes
+            # ships a CVE backport that our extra series already carries under
+            # a different file name. CVE step has just applied it, so applying
+            # it again fails with "Reversed (or previously applied) patch
+            # detected". extra_patch_guard.py checks the series and builds a
+            # subject-based skip list from the CVE step results first.
+            GUARD="$GITHUB_WORKSPACE/.github/scripts/extra_patch_guard.py"
+            SKIP_LIST="$RUNNER_TEMP/extra_patch_skip.txt"
+            : > "$SKIP_LIST"
+            if [ -f "$GUARD" ]; then
+              python3 -I "$GUARD" --selftest
+              python3 -I "$GUARD" --check-dir "$EXTRA_PATCH_DIR"
+              python3 -I "$GUARD" --plan "$EXTRA_PATCH_DIR" "$RUNNER_TEMP/cve_results.txt" > "$SKIP_LIST"
+              echo "Extra patch guard: $(wc -l < "$SKIP_LIST") duplicate(s) already handled by the CVE step"
+            else
+              echo "::warning::extra_patch_guard.py not found, duplicate protection disabled"
+            fi
             for p in "$EXTRA_PATCH_DIR"/*.patch; do
               [ -e "$p" ] || continue
-              echo "Patching $(basename "$p")"
+              name=$(basename "$p")
+              if [ -s "$SKIP_LIST" ] && cut -f1 "$SKIP_LIST" | grep -qxF "$name"; then
+                reason=$(awk -F'\t' -v n="$name" '$1==n {print $2 " (" $3 ")"}' "$SKIP_LIST")
+                echo "Skipping $name: already applied by CVE step: $reason"
+                continue
+              fi
+              echo "Patching $name"
               patch -p1 --forward -F 3 < "$p"
             done
           fi
@@ -2685,10 +2707,29 @@ runs:
           # for it. The tree itself ships no profile for 6.1.
           AFDO_SRC="$GITHUB_WORKSPACE/patches/extra/afdo/kernel.afdo"
           AFDO_DST="$COMMON_KERNEL_FOLDER/gki/aarch64/afdo/kernel.afdo"
-          if [ -f "$AFDO_SRC" ] && [ ! -f "$AFDO_DST" ]; then
-            mkdir -p "$(dirname "$AFDO_DST")"
-            cp "$AFDO_SRC" "$AFDO_DST"
-            echo "Installed AutoFDO profile: $AFDO_DST (AOSP android16-6.12, experimental on 6.1)"
+          AFDO_SHA_PINNED="a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa"
+          if [ -f "$AFDO_SRC" ]; then
+            # The 6.1 tree ships no AutoFDO profile, so the AOSP android16-6.12
+            # GKI profile is installed instead: most symbol names still match,
+            # but it is a 6.12 profile on a 6.1 kernel. Pin its hash so a silent
+            # replacement (which would quietly change how the kernel is built)
+            # is visible in the log.
+            afdo_size=$(wc -c < "$AFDO_SRC" | tr -d ' ')
+            afdo_sha=$(sha256sum "$AFDO_SRC" | cut -d' ' -f1)
+            if [ "$afdo_size" -lt 1048576 ]; then
+              echo "::error::AutoFDO profile $AFDO_SRC is only $afdo_size bytes, expected >1 MiB"
+              exit 1
+            fi
+            if [ "$afdo_sha" != "$AFDO_SHA_PINNED" ]; then
+              echo "::warning::AutoFDO profile sha256 $afdo_sha differs from the pinned AOSP android16-6.12 GKI profile $AFDO_SHA_PINNED; battery results are not comparable with earlier builds"
+            else
+              echo "AutoFDO profile verified: AOSP android16-6.12 GKI profile, $afdo_size bytes, sha256 $afdo_sha (6.12 symbols on a 6.1 tree)"
+            fi
+            if [ ! -f "$AFDO_DST" ]; then
+              mkdir -p "$(dirname "$AFDO_DST")"
+              cp "$AFDO_SRC" "$AFDO_DST"
+              echo "Installed AutoFDO profile: $AFDO_DST (AOSP android16-6.12, experimental on 6.1)"
+            fi
           fi
         else
           echo "Skipping extra kernel patches for ${OP_MODEL:-unknown} (only OP13r 6.1.157 gets them)"
@@ -2920,6 +2961,10 @@ runs:
               if [ -f "$p" ]; then AFDO_PROFILE="$p"; break; fi
             done
             if [ -n "$AFDO_PROFILE" ]; then
+              if ! grep -q -- '-fprofile-sample-use=\$(CLANG_AUTOFDO_PROFILE)' "$COMMON_KERNEL_FOLDER/scripts/Makefile.autofdo" 2>/dev/null; then
+                echo "::error::AutoFDO: scripts/Makefile.autofdo is missing -fprofile-sample-use=\$(CLANG_AUTOFDO_PROFILE) (extra patch 0073 not applied?)"
+                exit 1
+              fi
               scripts/config --file "$OUT/.config" -e AUTOFDO_CLANG
               AFDO_ARGS=(CLANG_AUTOFDO_PROFILE="$AFDO_PROFILE")
               AFDO_ON=true
@@ -3141,6 +3186,12 @@ runs:
       if: ${{ always() && steps.build_kernel_step.outcome == 'success' }}
       shell: bash
       run: bash "$GITHUB_WORKSPACE/.github/scripts/kmi_step.sh"
+
+    - name: Config gate
+      id: config_gate
+      if: ${{ always() && steps.build_kernel_step.outcome == 'success' }}
+      shell: bash
+      run: bash "$GITHUB_WORKSPACE/.github/scripts/config_gate_step.sh"
 
     - name: Droidspaces config check
       if: ${{ always() && env.OP_DS == 'true' && steps.build_kernel_step.outcome == 'success' }}

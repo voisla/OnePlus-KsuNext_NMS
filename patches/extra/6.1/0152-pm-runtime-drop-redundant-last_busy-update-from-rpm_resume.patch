@@ -1,0 +1,36 @@
+From 8fab8039553f29766867297d79ab772bdec8c7de Mon Sep 17 00:00:00 2001
+From: "Rafael J. Wysocki" <rafael.j.wysocki@intel.com>
+Date: Mon, 30 Nov 2026 16:04:55 +0100
+Subject: [PATCH] PM: runtime: Drop redundant last_busy update from
+ rpm_resume()
+
+Since rpm_idle() updates the last_busy timestamp of the device
+unconditionally and rpm_resume() calls it after resuming the
+device successfully, the direct last_busy update after changing
+the runtime PM status of the device to RPM_ACTIVE is redundant.
+
+Drop it.
+
+No intentional functional impact.
+
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+Reviewed-by: Ulf Hansson <ulfh@kernel.org>
+Reviewed-by: Brian Norris <briannorris@chromium.org>
+Link: https://patch.msgid.link/2294698.irdbgypaU6@rafael.j.wysocki
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+---
+ drivers/base/power/runtime.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/drivers/base/power/runtime.c b/drivers/base/power/runtime.c
+index bdcf1f10b39c74..148a2b50c276c4 100644
+--- a/drivers/base/power/runtime.c
++++ b/drivers/base/power/runtime.c
+@@ -1004,7 +1004,6 @@ static int rpm_resume(struct device *dev, int rpmflags)
+ 	} else {
+  no_callback:
+ 		__update_runtime_status(dev, RPM_ACTIVE);
+-		pm_runtime_mark_last_busy(dev);
+ 		if (parent)
+ 			atomic_inc(&parent->power.child_count);
+ 	}
