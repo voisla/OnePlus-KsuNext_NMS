@@ -1,0 +1,37 @@
+From: Samuel Wu <wusamuel@google.com>
+Date: Mon, 30 Nov 2026 22:13:08 -0800
+Subject: [PATCH 4/4] alarmtimer: Hold wakeup source on resume for imminent
+
+The RTC can wake a device from suspend up to 1s before the alarm is due to
+fire, because of the RTC's 1s granularity. This means during the resume
+path of suspend, an alarm can be due within the next second.
+
+So to prevent even starting a doomed suspend attempt, check for imminent
+alarms and hold a wakeup source to appropriately gate future suspend
+attempts. This also saves an unnecessary filesystem sync.
+
+Failed suspend attempts due to alarmtimer are significantly reduced on a
+Pixel 9 (v7.3) running Android, and QEMU x86_64 (v7.4) with kernel
+autosleep.
+
+Signed-off-by: Samuel Wu <wusamuel@google.com>
+Acked-by: John Stultz <jstultz@google.com>
+---
+ kernel/time/alarmtimer.c | 4 +++-
+ 1 file changed, 3 insertions, 1 deletion
+
+diff --git a/kernel/time/alarmtimer.c b/kernel/time/alarmtimer.c
+--- a/kernel/time/alarmtimer.c
++++ b/kernel/time/alarmtimer.c
+@@ -348,8 +348,10 @@
+ 	struct rtc_device *rtc;
+ 
+ 	rtc = alarmtimer_get_rtcdev();
+-	if (rtc)
++	if (rtc) {
+ 		rtc_timer_cancel(rtc, &rtctimer);
++		alarmtimer_wakeup_if_soon(dev, alarmtimer_get_next_delta(NULL, NULL));
++	}
+ 	return 0;
+ }
+ 
