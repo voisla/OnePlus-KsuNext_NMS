@@ -2707,10 +2707,29 @@ runs:
           # for it. The tree itself ships no profile for 6.1.
           AFDO_SRC="$GITHUB_WORKSPACE/patches/extra/afdo/kernel.afdo"
           AFDO_DST="$COMMON_KERNEL_FOLDER/gki/aarch64/afdo/kernel.afdo"
-          if [ -f "$AFDO_SRC" ] && [ ! -f "$AFDO_DST" ]; then
-            mkdir -p "$(dirname "$AFDO_DST")"
-            cp "$AFDO_SRC" "$AFDO_DST"
-            echo "Installed AutoFDO profile: $AFDO_DST (AOSP android16-6.12, experimental on 6.1)"
+          AFDO_SHA_PINNED="a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa"
+          if [ -f "$AFDO_SRC" ]; then
+            # The 6.1 tree ships no AutoFDO profile, so the AOSP android16-6.12
+            # GKI profile is installed instead: most symbol names still match,
+            # but it is a 6.12 profile on a 6.1 kernel. Pin its hash so a silent
+            # replacement (which would quietly change how the kernel is built)
+            # is visible in the log.
+            afdo_size=$(wc -c < "$AFDO_SRC" | tr -d ' ')
+            afdo_sha=$(sha256sum "$AFDO_SRC" | cut -d' ' -f1)
+            if [ "$afdo_size" -lt 1048576 ]; then
+              echo "::error::AutoFDO profile $AFDO_SRC is only $afdo_size bytes, expected >1 MiB"
+              exit 1
+            fi
+            if [ "$afdo_sha" != "$AFDO_SHA_PINNED" ]; then
+              echo "::warning::AutoFDO profile sha256 $afdo_sha differs from the pinned AOSP android16-6.12 GKI profile $AFDO_SHA_PINNED; battery results are not comparable with earlier builds"
+            else
+              echo "AutoFDO profile verified: AOSP android16-6.12 GKI profile, $afdo_size bytes, sha256 $afdo_sha (6.12 symbols on a 6.1 tree)"
+            fi
+            if [ ! -f "$AFDO_DST" ]; then
+              mkdir -p "$(dirname "$AFDO_DST")"
+              cp "$AFDO_SRC" "$AFDO_DST"
+              echo "Installed AutoFDO profile: $AFDO_DST (AOSP android16-6.12, experimental on 6.1)"
+            fi
           fi
         else
           echo "Skipping extra kernel patches for ${OP_MODEL:-unknown} (only OP13r 6.1.157 gets them)"
@@ -2942,6 +2961,10 @@ runs:
               if [ -f "$p" ]; then AFDO_PROFILE="$p"; break; fi
             done
             if [ -n "$AFDO_PROFILE" ]; then
+              if ! grep -q -- '-fprofile-sample-use=\$(CLANG_AUTOFDO_PROFILE)' "$COMMON_KERNEL_FOLDER/scripts/Makefile.autofdo" 2>/dev/null; then
+                echo "::error::AutoFDO: scripts/Makefile.autofdo is missing -fprofile-sample-use=\$(CLANG_AUTOFDO_PROFILE) (extra patch 0073 not applied?)"
+                exit 1
+              fi
               scripts/config --file "$OUT/.config" -e AUTOFDO_CLANG
               AFDO_ARGS=(CLANG_AUTOFDO_PROFILE="$AFDO_PROFILE")
               AFDO_ON=true
