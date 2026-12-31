@@ -1,0 +1,57 @@
+From c8e3f22482657aead7f08e9f29d7f18e6ea3107a Mon Sep 17 00:00:00 2001
+From: Sam McNally <sammc@google.com>
+Date: Thu, 26 Nov 2026 13:48:58 +1100
+Subject: [PATCH] ipv4: route: do not allocate unreachable dst for non-IP
+ packets
+
+When ip_route_input_slow() reaches no_route: (from a missing FIB entry
+or !IN_DEV_FORWARD(in_dev) for a non-local target), falling through to
+local_input: allocates an uncached RTN_UNREACHABLE rtable
+(dst.input = ip_error), increments in_slow_tot, inserts it into
+rt_uncached_list under spin_lock_bh(), and attaches it via
+skb_dst_set().
+
+Non-IPv4 callers such as arp_process() never invoke dst_input(skb) to
+send ICMP errors; they ignore RTN_UNREACHABLE and release the dst in
+consume_skb(), unlinking it from rt_uncached_list under spin_lock_bh()
+and queuing dst_destroy_rcu() via call_rcu_hurry(), which wakes RCU
+kthreads immediately since
+commit 483c26ff63f4 ("net: Use call_rcu_hurry() for dst_release()").
+
+Return SKB_DROP_REASON_INVALID_PROTO at no_route: when skb->protocol !=
+htons(ETH_P_IP), matching brd_input: and ip_mc_validate_source(), while
+preserving ip_route_input_noref() rp_filter source validation when tip
+is RTN_LOCAL.
+
+Observed during idle power testing on CONFIG_RCU_LAZY=y systems, where
+background broadcast ARP traffic with IPv4 forwarding disabled
+repeatedly woke RCU kthreads. Tested on x86_64 and arm64 under
+synthetic broadcast ARP load (~45 ARPs/s) and live /16 network traffic
+(~20-40 ARPs/s): live in_slow_tot dropped by >95% and 60s idle
+rcu_preempt wakeups fell by ~70% on arm64 and ~75-88% on x86_64,
+raising x86_64 package C10 residency from 62.5% to 84.6% and saving
+~100-250 mW of SoC package power. An AI coding assistant was used to
+help analyze the code path and draft the patch and changelog.
+
+Signed-off-by: Sam McNally <sammc@google.com>
+Reviewed-by: Ido Schimmel <idosch@nvidia.com>
+Link: https://patch.msgid.link/20261126024858.4013811-1-sammc@google.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+---
+ net/ipv4/route.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/net/ipv4/route.c b/net/ipv4/route.c
+--- a/net/ipv4/route.c
++++ b/net/ipv4/route.c
+@@ -2431,6 +2431,10 @@
+ 
+ no_route:
+ 	RT_CACHE_STAT_INC(in_no_route);
++	if (skb->protocol != htons(ETH_P_IP)) {
++		err = -EINVAL;
++		goto out;
++	}
+ 	res->type = RTN_UNREACHABLE;
+ 	res->fi = NULL;
+ 	res->table = NULL;
