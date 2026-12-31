@@ -1031,7 +1031,11 @@ runs:
           fi
           [ -n "$r" ] || { echo "::error::$n does not apply to this tree"; exit 1; }
           echo "$n: $r"
-          printf '%s\t%s\t%s\n' "${n#*-}" "$r" "$(sed -n 's/^Subject: //p' "$D/$n.patch" | head -1)" >> "$RUNNER_TEMP/cve_results.txt"
+          # Record the full (unfolded) Subject: a header folded over two lines
+          # used to be cut at the first line, which broke subject matching
+          # against the extra patch series (extra_patch_guard.py --plan).
+          subj=$(awk '/^Subject:/{s=$0; sub(/^Subject:[ \t]*/,"",s); while ((getline l) > 0) { if (l ~ /^[ \t]+[^ \t]/) { sub(/^[ \t]+/," ",l); s=s l } else break } print s; exit}' "$D/$n.patch")
+          printf '%s\t%s\t%s\n' "${n#*-}" "$r" "$subj" >> "$RUNNER_TEMP/cve_results.txt"
         done
 
     - name: Apply fixes without a CVE number
@@ -2669,9 +2673,32 @@ runs:
         # stay stock: their files lack the context these patches expect.
         if [ "${OP_MODEL:-}" = "OP13r" ]; then
           if [ -d "$EXTRA_PATCH_DIR" ]; then
+            # The external kernel_patches repo moves on its own and sometimes
+            # ships a CVE backport that our extra series already carries under
+            # a different file name. CVE step has just applied it, so applying
+            # it again fails with "Reversed (or previously applied) patch
+            # detected". extra_patch_guard.py checks the series and builds a
+            # subject-based skip list from the CVE step results first.
+            GUARD="$GITHUB_WORKSPACE/.github/scripts/extra_patch_guard.py"
+            SKIP_LIST="$RUNNER_TEMP/extra_patch_skip.txt"
+            : > "$SKIP_LIST"
+            if [ -f "$GUARD" ]; then
+              python3 -I "$GUARD" --selftest
+              python3 -I "$GUARD" --check-dir "$EXTRA_PATCH_DIR"
+              python3 -I "$GUARD" --plan "$EXTRA_PATCH_DIR" "$RUNNER_TEMP/cve_results.txt" > "$SKIP_LIST"
+              echo "Extra patch guard: $(wc -l < "$SKIP_LIST") duplicate(s) already handled by the CVE step"
+            else
+              echo "::warning::extra_patch_guard.py not found, duplicate protection disabled"
+            fi
             for p in "$EXTRA_PATCH_DIR"/*.patch; do
               [ -e "$p" ] || continue
-              echo "Patching $(basename "$p")"
+              name=$(basename "$p")
+              if [ -s "$SKIP_LIST" ] && cut -f1 "$SKIP_LIST" | grep -qxF "$name"; then
+                reason=$(awk -F'\t' -v n="$name" '$1==n {print $2 " (" $3 ")"}' "$SKIP_LIST")
+                echo "Skipping $name: already applied by CVE step: $reason"
+                continue
+              fi
+              echo "Patching $name"
               patch -p1 --forward -F 3 < "$p"
             done
           fi
