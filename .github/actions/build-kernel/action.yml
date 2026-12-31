@@ -3006,7 +3006,31 @@ runs:
             exit 1
             ;;
         esac
-        
+
+        # Extra build tuning for the OnePlus 13R (nms/sm8650 / pineapple) only.
+        # Everything here is either ThinLTO link tuning or a -mtune scheduling
+        # hint; nothing changes the instruction set or the KMI.
+        case "$OP_BRANCH" in
+          nms/sm8650)
+            if [ "$OP_LTO" = thin ]; then
+              # The kernel Makefile pins "-mllvm -import-instr-limit=5" (size-first:
+              # almost no cross-TU inlining). clang's own default is 100; 25 restores
+              # inlining of hot cross-module helpers without ballooning the image, and
+              # --lto-O3 runs the ThinLTO backends at -O3 instead of lld's default -O2.
+              # ld-wrapper appends NMS_LD_MLLVM after "$@", so the later -mllvm flag wins.
+              export NMS_LD_MLLVM="${NMS_LD_MLLVM:-} -mllvm=-import-instr-limit=25 --lto-O3"
+              echo "⚡ OP13r ThinLTO tuning: import-instr-limit=25 (was 5), LTO backend -O3"
+            fi
+            # Snapdragon 8 Gen 3 big cores are Cortex-A720. -mtune only picks the
+            # scheduling model (no new instructions), so the Cortex-A520 cores stay safe.
+            if echo 'int main(void){return 0;}' | clang -mtune=cortex-a720 --target=aarch64-linux-gnu -fsyntax-only -x c - >/dev/null 2>&1; then
+              KCFLAGS_EXTRA="-mtune=cortex-a720 ${KCFLAGS_EXTRA}"
+              echo "⚡ OP13r build tuning: -mtune=cortex-a720"
+            else
+              echo "::warning::$CLANG_VERSION does not accept -mtune=cortex-a720; building sm8650 with the default tune"
+            fi
+            ;;
+        esac
         
         disable_list=(
           CONFIG_REGMAP_KUNIT
