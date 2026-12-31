@@ -144,3 +144,5 @@ dmesg | grep -i -E 'adios|bore'
 - `v25_ReKernel_OP13r_android14-6.1.zip` 15474, sha256 `c7a7d0e7d2cd8cbc042d942a790dfdf9b4a05431860ed807293fa96e33f3d21d` (Re-Kernel v11.7-ac08296, тот же);
 - Image 38566400, sha256 `da3f5de14ad198d35afd3b2478cee3abb5e7c62d915b5e06b336fe4029c6f062` (в v24 — `15289c15…`).
 - Заметки релиза: `tools/v27/rel_v25.md` (7276 байт, 0 mojibake), readback `tools/v27/rel_v25_check.txt`.
+
+**Проверка на устройстве (31.12.2026):** пользователь подтвердил «25 работает» — v25 загружается и работает на 13R. v25 стал проверенным релизом; откат при проблемах — на v24 (тоже проверен 31.12.2026), далее v23, v22, v21, v20, v19. Заметки релиза op13r-v25 обновлены (readback tools/v27/rel_v25_readback2.md, 9907 байт).
