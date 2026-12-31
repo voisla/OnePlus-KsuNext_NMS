@@ -1,0 +1,189 @@
+From: Abhinav Parihar <abhinav.parihar@oss.qualcomm.com>
+Date: Tue, 24 Nov 2026 17:36:04 +0530
+Subject: [PATCH] misc: fastrpc: Add cache maintenance for non-coherent platforms
+
+Some platforms using fastrpc do not support DMA coherency on
+HLOS. On such systems, explicit cache maintenance is
+required to ensure data consistency for RPC argument buffers.
+
+Add cache maintenance for argument buffers when operating on
+non-coherent platforms:
+- Flush input buffers before invoking RPC to ensure CPU writes are
+  visible to the DSP
+- Invalidate output buffers after RPC completion to ensure DSP
+  writes are visible to the CPU
+
+Introduce helper functions fastrpc_flush_args() and
+fastrpc_inv_args() to perform the required dma-buf cache
+operations. These are invoked only when the device is not marked
+as DMA coherent.
+
+The coherency capability is determined using the "dma-coherent"
+device tree property and stored per session context.
+
+This ensures correct data synchronization on platforms lacking
+DMA coherency, while avoiding unnecessary overhead on coherent
+systems.
+
+Signed-off-by: Abhinav Parihar <abhinav.parihar@oss.qualcomm.com>
+---
+ drivers/misc/fastrpc.c | 67 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 66 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index b1ea72e..26f7890 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -190,6 +190,7 @@ struct fastrpc_buf_overlap {
+ 	u64 mstart;
+ 	u64 mend;
+ 	u64 offset;
++	bool do_cmo;
+ };
+ 
+ struct fastrpc_buf {
+@@ -265,6 +266,7 @@ struct fastrpc_session_ctx {
+ 	int sid;
+ 	bool used;
+ 	bool valid;
++	bool coherent;
+ };
+ 
+ struct fastrpc_channel_ctx {
+@@ -519,7 +521,9 @@ static int olaps_cmp(const void *a, const void *b)
+ static int fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
+ {
+ 	u64 max_end = 0;
++	int max_raix = -1;
+ 	int i;
++	int inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
+ 
+ 	for (i = 0; i < ctx->nbufs; ++i) {
+ 		ctx->olaps[i].raix = i;
+@@ -551,7 +555,10 @@ static int fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
+ 
+ 			if (ctx->olaps[i].end > max_end) {
+ 				max_end = ctx->olaps[i].end;
++				max_raix = ctx->olaps[i].raix;
+ 			} else {
++				if ((max_raix < inbufs) != (ctx->olaps[i].raix < inbufs))
++					ctx->olaps[i].do_cmo = true;
+ 				ctx->olaps[i].mend = 0;
+ 				ctx->olaps[i].mstart = 0;
+ 			}
+@@ -561,6 +568,7 @@ static int fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
+ 			ctx->olaps[i].mstart = ctx->olaps[i].start;
+ 			ctx->olaps[i].offset = 0;
+ 			max_end = ctx->olaps[i].end;
++			max_raix = ctx->olaps[i].raix;
+ 		}
+ 	}
+ 
+@@ -582,6 +590,7 @@ static struct fastrpc_invoke_ctx *fastrpc_context_alloc(
+ 
+ 	INIT_LIST_HEAD(&ctx->node);
+ 	ctx->fl = user;
++	ctx->sc = sc;
+ 	ctx->nscalars = REMOTE_SCALARS_LENGTH(sc);
+ 	ctx->nbufs = REMOTE_SCALARS_INBUFS(sc) +
+ 		     REMOTE_SCALARS_OUTBUFS(sc);
+@@ -613,7 +622,6 @@ static struct fastrpc_invoke_ctx *fastrpc_context_alloc(
+ 	/* Released in fastrpc_context_put() */
+ 	fastrpc_channel_ctx_get(cctx);
+ 
+-	ctx->sc = sc;
+ 	ctx->retval = -1;
+ 	ctx->pid = current->pid;
+ 	ctx->tgid = user->tgid;
+@@ -940,6 +948,54 @@ static int fastrpc_create_maps(struct fastrpc_invoke_ctx *ctx)
+ 	return 0;
+ }
+ 
++static void fastrpc_flush_args(struct fastrpc_invoke_ctx *ctx)
++{
++	union fastrpc_remote_arg *rpra = ctx->rpra;
++	int i, inbufs;
++
++	inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
++
++	for (i = 0; i < ctx->nbufs; ++i) {
++		int raix = ctx->olaps[i].raix;
++		struct fastrpc_map *map = ctx->maps[raix];
++
++		if (raix + 1 > inbufs)
++			continue;
++		if (!map || !map->buf)
++			continue;
++
++		if (rpra[raix].buf.len && (ctx->olaps[i].mstart || ctx->olaps[i].do_cmo)) {
++			dma_buf_begin_cpu_access(map->buf, DMA_TO_DEVICE);
++			dma_buf_end_cpu_access(map->buf, DMA_TO_DEVICE);
++		}
++	}
++}
++
++static void fastrpc_inv_args(struct fastrpc_invoke_ctx *ctx)
++{
++	union fastrpc_remote_arg *rpra = ctx->rpra;
++	int i, inbufs;
++
++	inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
++
++	for (i = 0; i < ctx->nbufs; ++i) {
++		int raix = ctx->olaps[i].raix;
++		struct fastrpc_map *map = ctx->maps[raix];
++
++		if (raix + 1 <= inbufs)
++			continue;
++		if (!rpra[raix].buf.len)
++			continue;
++		if (!map || !map->buf)
++			continue;
++
++		if (ctx->olaps[i].mstart || ctx->olaps[i].do_cmo) {
++			dma_buf_begin_cpu_access(map->buf, DMA_FROM_DEVICE);
++			dma_buf_end_cpu_access(map->buf, DMA_FROM_DEVICE);
++		}
++	}
++}
++
+ static struct fastrpc_invoke_buf *fastrpc_invoke_buf_start(union fastrpc_remote_arg *pra, int len)
+ {
+ 	return (struct fastrpc_invoke_buf *)(&pra[len]);
+@@ -1105,6 +1161,9 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
+ 		}
+ 	}
+ 
++	if (!ctx->fl->sctx->coherent)
++		fastrpc_flush_args(ctx);
++
+ 	for (i = ctx->nbufs; i < ctx->nscalars; ++i) {
+ 		list[i].num = ctx->args[i].length ? 1 : 0;
+ 		list[i].pgidx = i;
+@@ -1293,6 +1352,8 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 	if (err)
+ 		goto bail;
+ 
++	if (!fl->sctx->coherent)
++		fastrpc_inv_args(ctx);
+ 	/* make sure that all CPU memory writes are seen by DSP */
+ 	dma_wmb();
+ 	/* Send invoke buffer to remote dsp */
+@@ -1313,6 +1374,9 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 
+ 	/* make sure that all memory writes by DSP are seen by CPU */
+ 	dma_rmb();
++	if (!fl->sctx->coherent)
++		fastrpc_inv_args(ctx);
++
+ 	/* populate all the output buffers with results */
+ 	err = fastrpc_put_args(ctx, kernel);
+ 	if (err)
+@@ -2180,6 +2244,7 @@ static int fastrpc_cb_probe(struct platform_device *pdev)
+ 	sess->used = false;
+ 	sess->valid = true;
+ 	sess->dev = dev;
++	sess->coherent = of_dma_is_coherent(dev->of_node);
+ 	dev_set_drvdata(dev, sess);
+ 
+ 	if (of_property_read_u32(dev->of_node, "reg", &sess->sid))
