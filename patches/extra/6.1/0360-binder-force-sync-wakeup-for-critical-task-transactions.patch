@@ -1,0 +1,54 @@
+From: John Galt <johngaltfirstrun@gmail.com>
+Date: Tue, 21 Jul 2026 17:31:40 -0400
+Subject: [PATCH] binder: force sync wakeup for critical task transactions
+
+A sync wakeup (wake_up_interruptible_sync) tells the scheduler that the
+waker is about to sleep, so the target can be placed on the waker's CPU
+and start sooner. Use it for every transaction to a critical task
+(oom_score_adj <= -900, not a kthread) instead of only when the caller
+already asked for it, reducing round-trip and wakeup latency for the
+most important processes.
+
+The vendor 6.1.157 binder.c does not carry task_is_critical(), so the
+same helper rule used by YAAP is added locally here (the following extra
+0361 reuses it).
+
+Ported from YAAP/kernel_oneplus_sm8650 sixteen c9dca2adf7ef, adapted to
+the vendor binder.c context.
+---
+ drivers/android/binder.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -78,6 +78,19 @@
+ #include "binder_trace.h"
+ #include <trace/hooks/binder.h>
+ 
++#define CRITICAL_OOM_SCORE_ADJ	(-900)
++
++static __always_inline bool task_is_critical(void)
++{
++	if (current->flags & PF_KTHREAD)
++		return false;
++
++	if (unlikely(!current->signal))
++		return false;
++
++	return READ_ONCE(current->signal->oom_score_adj) <= CRITICAL_OOM_SCORE_ADJ;
++}
++
+ static HLIST_HEAD(binder_deferred_list);
+ static DEFINE_MUTEX(binder_deferred_lock);
+ 
+@@ -655,6 +668,10 @@
+ {
+ 	assert_spin_locked(&proc->inner_lock);
+ 
++	/* Force sync wakeup when the sender is a critical task */
++	if (task_is_critical())
++		sync = true;
++
+ 	if (thread) {
+ 		trace_android_vh_binder_wakeup_ilocked(thread->task, sync, proc);
+ 		if (sync)
