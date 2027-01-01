@@ -1,0 +1,36 @@
+From: Peter Zijlstra <peterz@infradead.org>
+Date: Tue, 24 Feb 2026 17:35:37 +0100
+Subject: [PATCH] hrtimer: Avoid pointless reprogramming in __hrtimer_start_range_ns()
+
+Much like hrtimer_reprogram(), skip programming if the cpu_base is running
+the hrtimer interrupt.
+
+Upstream commit d19ff16c11db (hrtimer: Avoid pointless reprogramming in
+__hrtimer_start_range_ns()). The upstream/stable hunk is written against a
+later layout of the function; this version is re-based onto the vendor
+6.1.157 force_local layout: the in_hrtirq early return sits right after
+enqueue_hrtimer(), so both the caller's hrtimer_reprogram() and the
+force_local hrtimer_force_reprogram() are skipped while the hrtimer softirq
+is running and will reprogram the clock event device itself.
+
+Adapted for the vendor 6.1.157 hrtimer.c; verified after extras 0011.
+---
+ kernel/time/hrtimer.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/kernel/time/hrtimer.c
++++ b/kernel/time/hrtimer.c
+@@ -1242,6 +1242,14 @@ static int __hrtimer_start_range_ns(stru
+ 	}
+ 
+ 	first = enqueue_hrtimer(timer, new_base, mode);
++
++	/*
++	 * If the hrtimer interrupt is running, then it will reevaluate the
++	 * clock bases and reprogram the clock event device.
++	 */
++	if (new_base->cpu_base->in_hrtirq)
++		return false;
++
+ 	if (!force_local)
+ 		return first;
