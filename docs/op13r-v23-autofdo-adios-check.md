@@ -292,3 +292,56 @@ dmesg | grep -i -E 'adios|bore'
 - `v28_ReKernel_OP13r_android14-6.1.zip` 15473, sha256 `16b039fdbd0855bd3ffbc8627cfba06e6cbd15ba7b2048fe9ba248a66bdb741d` (Re-Kernel v11.7-ac08296).
 - Image 38566400, sha256 `3cf00dbd838a283d9f26606c78f89a8ae91a8a893bd456d5f15d8478bd0b657f` (v27 `5f64ffdf…`). Артефакты CI: AK3 18382084872, ReKernel 18383000549, matrix.json 18381419240, ccache-binary 18382286566. `OP13r_A16.txt`: android14-6.1.157 / A16 / KSUN / 33780 / v2.4.0; `kernel.release`: `6.1.157-android14-11-o-gf068d80bf43b`.
 - **v28 проверен на устройстве 01.01.2027 — работает** (сообщение пользователя «работает все»). Заметки релиза обновлены (`tools/v28/rel_v28b.md`, readback `tools/v28/rel_v28_readback2.md`, 9772 символа, 0 mojibake): верхняя строка и разделы «Сборка и проверки»/«Откат» переведены в проверенное состояние. Проверенные релизы: v28 (01.01.2027), v26 (31.12.2026); v27 на устройстве не проверялся; откат на v26/v27/v25/v24.
+
+
+## 11. v29 (01.01.2027): сон/пробуждение, нехватка памяти, PSI, binder, BORE — extras 0377–0391
+
+Запрос пользователя: «Быстрее засыпание и пробуждение / Меньше пауз при нехватке памяти / Нет ложных сигналов о нехватке памяти / оптимизация BORE / Исправлена утечка памяти в binder». Подборка свежих upstream-стабильных (6.1.160–6.1.194) и Klozz-коммитов, применимых к вендорному 6.1.157 без новых Kconfig-символов и без изменения ABI, плюс одна своя микро-оптимизация BORE. Итог: **15 патчей (0377–0391)**, всего 381 extras; ветка `v29`, head `c99309837c22f2911a30213e2326e73102a04996` (родитель — master `541ace7`).
+
+### Состав v29
+| # | Патч | Источник | Файлы | Суть |
+|---|---|---|---|---|
+| 0377 | mm/vmscan: wake up flushers conditionally to avoid cgroup OOM | stable 6.1.193 `de88a5af6fe3` | `mm/vmscan.c` | MGLRU: флашер будится только если все взятые file-folio грязные и не в writeback; адаптировано под вендор (нет метки `done:`, вызов после `try_to_shrink_lruvec()` перед `clear_mm_walk()`) |
+| 0378 | mm: vmscan: fix dirty folios throttling on cgroup v1 for MGLRU | stable 6.1.193 `cf62a84f1553` | `mm/vmscan.c` | при несработавшем штатном throttling — `reclaim_throttle(pgdat, VMSCAN_THROTTLE_WRITEBACK)`; зависит от 0377 |
+| 0379 | mm: memcg: stop reclaim when a limit update is superseded | stable 6.1.188 `5c6f87d33733` | `mm/memcontrol.c` | reclaim прекращается, если параллельно лимит memcg уже обновлён |
+| 0380 | memcg: bypass the reclaim and oom killer for dying tasks once oom_reaper is done | stable 6.1.193 `a133be7d5696` / upstream `6b0d1083364f` | `mm/memcontrol.c` | умирающие задачи после oom_reaper не запускают reclaim и не попадают под OOM killer |
+| 0381 | mm: memcontrol: raise MEMCG_MAX for charges that fail without reclaiming | stable 6.1.193 `f8634b061546` / upstream `374f65b14819` | `mm/memcontrol.c` | корректный лимит при неудачном charge без reclaim; зависит от 0380 |
+| 0382 | mm: page_alloc: do not give all non-blocking requests reserve access | stable 6.1.193 `d6a54efb308d` / upstream `6ee3d87b9408` | `mm/internal.h`, `mm/page_alloc.c` | `ALLOC_MASK_ATOMIC`: резерв pages — только блокирующим запросам |
+| 0383 | mm: page_alloc: remove ALLOC_NON_BLOCK from ALLOC_RESERVES | stable 6.1.194 `f7cf27114150` / upstream `fe21f930d1e6` | `mm/internal.h` | продолжение 0382: неблокирующие запросы резерв не трогают; зависит от 0382 |
+| 0384 | sched/psi: fix race between file release and pressure write | stable 6.1.191 `58e6ca11e45c` / upstream `a5b98009f16d` | `kernel/cgroup/cgroup.c` | `ctx = of->priv` под `cgroup_kn_lock_live()`, выход через `cgroup_kn_unlock(of->kn)`; адаптировано к pre-OFD `pressure_write()` |
+| 0385 | binder: fix is_failure flag for superseded transaction cleanup | stable 6.1.191 `f4c072e544b8` | `drivers/android/binder.c` | корректный флаг `is_failure` |
+| 0386 | binder: fix leaked fd fixups on TF_UPDATE_TXN supersede | stable 6.1.191 `ab3f0ea529d4` | `drivers/android/binder.c` | освобождение fd fixups при supersede `TF_UPDATE_TXN` (пара к 0385) |
+| 0387 | blk-mq: Abort suspend when wakeup events are pending | stable 6.1.160 `7c2c131f2c2f` / upstream `c196bf43d706` | `block/blk-mq.c` | в `blk_mq_hctx_notify_offline()` ожидание запросов прерывается при `pm_wakeup_pending()`: `clear_bit(BLK_MQ_S_INACTIVE)`, `-EBUSY`; адаптировано: локальный прототип вместо `#include <linux/suspend.h>` |
+| 0388 | FROMLIST: PM: runtime: Allocate pm_wq with WQ_HIGHPRI | Klozz `6182c476b654` | `kernel/power/main.c` (+ extra 0153) | `pm_wq` с `WQ_HIGHPRI`: работы runtime PM не ждут в общей очереди |
+| 0389 | ANDROID: fuse: Use freezable wait in request_wait_answer | Klozz `01f387a456` | `fs/fuse/dev.c` | ожидание ответа через freezable wait (`TASK_FREEZABLE`) |
+| 0390 | PM: CPU: Restore synchronize_rcu() to cpu_pm_unregister_notifier() | stable 6.1.193 `0d2c31dd508a` / upstream `61f7eee7d466` | `kernel/cpu_pm.c` | возвращён `synchronize_rcu()` при снятии notifier'а |
+| 0391 | sched/bore: Skip needless priority recomputation in update_penalty() | наша (по `kernel/sched/bore.c` BORE 7.0.6) | `kernel/sched/bore.c` | `reweight_task_by_prio()` не вызывается, если penalty или его старший байт `(penalty >> 8)` не изменились |
+
+### Адаптации под вендорские файлы
+- 0377/0378: в вендорском MGLRU `lru_gen_shrink_lruvec()` нет метки `done:`; хунки перегенерированы из реального pre-состояния (`OnePlusOSS/android_kernel_common_oneplus_sm8650` @ `7a7ae28e849b0f9b42b8b6fc26feebe1864bf7ac` + extras < 0377). Первая попытка (run `53179664109`): hunk #5 с fuzz 2 ушёл в `lru_gen_seq_write()` → ошибка компиляции `mm/vmscan.c:6531`.
+- 0384: вендорный PSI pre-OFD (3-аргументный `psi_trigger_create(group, buf, res)`); хунк перегенерирован из реального `kernel/cgroup/cgroup.c`. Первая попытка (run `53178251346`): hunk FAILED.
+- 0387: upstream добавляет `#include <linux/suspend.h>`, но в вендорном `block/blk-mq.c` этот include меняет genksyms-CRC всех 30 экспортов файла (run `53181334809`: 3577/3582 импортов, 30 CRC changed). Замена — локальное объявление `extern bool pm_wakeup_pending(void);` в начале файла; код изменён идентично upstream. Финальный run `53182897188`: 0 CRC changed.
+- 0388: применился с fuzz 3 (offset 63 строки) относительно вендорного `kernel/power/main.c` после extra 0153; проверено по логу CI.
+- 0391: написана нами; `update_penalty()` пересчитывает приоритет только при изменении penalty или `(penalty >> 8)` (единственное, что читает `bore_score()`); семантика не меняется.
+
+### Разобрано и не вошло
+- psimon kthread outside cgroup_mutex (stable 6.1.191 `98c65eb367ae` / upstream `fadeedd7cfc5`) — требует rtpoll-архитектуры PSI, которой в вендорных pre-OFD `kernel/sched/psi.c` / `kernel/cgroup/cgroup.c` нет.
+- PM: runtime: do not clear needs_force_resume with enabled runtime PM (`5a48efc7624e`) — в вендорном `drivers/base/power/runtime.c` `pm_runtime_reinit()` уже early-return при `pm_runtime_enabled(dev)`.
+- erofs PSI (`a35e45b49418`) — не применимо к вендорному erofs.
+- Пины KSU/SUSFS/VPNHide не двигались (`5d63ab513a65` / `c18c45ccfdd8` / `6022782536db`), NoMount main v1.4.3 (`45acd7e0`) подтягивается автоматически.
+
+### Сборка и проверки
+**CI v29 (run 53182897188, ветка `v29`, head `c99309837c22f2911a30213e2326e73102a04996`, 2027-01-01T18:46:49Z → 18:53:29Z, success; job build 6m 11s, сборка ядра BUILD_TIME 220 s; make_release=false, patches_ref=main, ksu_options pinned KSUN).** Лог `tools/v29/ci/job4.log` (19584 строки).
+- Extra guard: self-test 8/8, `381 patches, unique prefixes and subjects`; 1 дубль уже обработан CVE-шагом. Все 15 патчей 0377–0391 применились, FAILED нет (только offset'ы; 0388 — fuzz 3, offset 63).
+- Попытки до этого: run `53178251346` — 0384 hunk FAILED на pre-OFD `cgroup.c`; run `53179664109` — ошибка компиляции `mm/vmscan.c:6531` (0377 hunk #5 с fuzz попал в `lru_gen_seq_write()`); run `53181334809` — KMI: 30 CRC changed (все экспорты `block/blk-mq.c`, 3577/3582 импортов) из-за `#include <linux/suspend.h>` в 0387.
+- KMI: `3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`.
+- Config gate: self-test 10/10, `matches the known-good baseline apart from 1 allowed option(s): CONFIG_VPNHIDE`.
+- BORE: `active at boot`; ADIOS: `default`; AutoFDO: AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 `a352787f533afd7b0bc7612c18c619ffdcbdbcbbb195c06eccb3c39329c879fa`.
+- Local dry-run (`tools/v29/realvfy.py`: реальные вендорские файлы + extras < 0377 с `-F 3`, результат `tools/v29/realvfy5.out.txt`): все 15 патчей rc=0; диффы `realpre → realvfy` по `mm/vmscan.c` и `block/blk-mq.c` содержат только ожидаемые хунки.
+
+**Релиз op13r-v29** (target `c99309837c22f2911a30213e2326e73102a04996`, опубликован 2027-01-01T18:56:42Z, not draft/prerelease, 3 ассета; заметки `tools/v29/rel_v29.md`, readback `tools/v29/rel_v29_readback.md` 9661 символ — совпадает с файлом заметок, 0 mojibake, 0 плейсхолдеров):
+- `v29_boot.img` 201326592, sha256 `3b500287fd3f309cf52d24e7913fe3726156d634ff0bc19aee4143c75ea773b9` (kernel==src true);
+- `v29_AK3_OP13r_android14-6.1.157_KSUN_33780_NMS_1.36.19.zip` 18798908, sha256 `56822705303ac86253615758499e6da967544d529df3c8c1d609d17e2bcb9f1a`;
+- `v29_ReKernel_OP13r_android14-6.1.zip` 15473, sha256 `4b5c26301e98241dd2494468df0235a2bbe4385626eaf193c3d541131c75621a` (Re-Kernel v11.7-ac08296).
+- Image 38566400, sha256 `1d0553a67ec38f02579bdc5bb5ec5662e9dece82afeafa1801674e933bc9abb4` (v28 `3cf00dbd838a…`). Артефакты CI: AK3 18419412288, ReKernel 18418773066, matrix.json 18419181069, ccache-binary 18418148255. `OP13r_A16.txt`: android14-6.1.157 / A16 / KSUN / 33780 / v2.4.0; `kernel.release`: `6.1.157-android14-11-o-gf068d80bf43b`.
+- **v29 на устройстве не проверялся**; проверенные релизы — v28 (01.01.2027, «работает все») и v26 (31.12.2026); v27 не проверялся; откат на v28/v26/v27/v25/v24.
