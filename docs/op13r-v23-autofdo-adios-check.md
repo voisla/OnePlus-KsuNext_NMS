@@ -182,3 +182,60 @@ dmesg | grep -i -E 'adios|bore'
 - **v26 на устройстве не проверялся**; проверенный релиз — v25 (31.12.2026), откат на v25/v24.
 
 **Проверка на устройстве (31.12.2026):** пользователь подтвердил «работает» — v26 загружается и работает (подтверждены 0359–0361 и всё из v25). Заметки релиза `op13r-v26` обновлены (верхняя строка: «v26 проверен на устройстве 31.12.2026 — работает»); проверенный релиз — **v26**, откат при проблемах на v25, v24, v23, v22, v21, v20, v19.
+
+## 9. v27 (01.01.2027): критическая память (mm), зарядка и расход — разбор
+
+Пользователь подтвердил v26 на устройстве («работает», 31.12.2026) и попросил: ещё снизить расход (TikTok/YouTube/лаунчер), разобраться с медленной зарядкой от оригинального блока (~30 Вт максимум и раньше), убрать микрозамирание при открытии Настроек и проверить, что ещё вышло в апстримах.
+
+**Итог:** в ядро добавлены два mm-патча для критических задач (0362, 0363) — косвенно про отзывчивость (в т.ч. открытие Настроек и запуск приложений). Новых патчей на расход и зарядку нет: расход TikTok/YouTube/лаунчера — это экран, аппаратный декодер, GPU (вендорный KGSL-модуль), сеть и код приложений; зарядка — вендорный `oplus_chg_v2.ko` и DTS/DTBO, которые Image-only сборка не пересобирает, а в DTS 13R SuperVOOC 80 Вт прописан без региональных ограничений. Оба binder UAF-фикса из YAAP уже приходят из CVE-шага. Пины KSU/SUSFS не двигались.
+
+### Что вышло нового (проверено 01.01.2027)
+| Источник | Состояние | Вывод |
+|---|---|---|
+| `Bouteillepleine/kernel_patches` main | без изменений (`60d0d9c3613de475b8093c30befcdd70d4a54abb`), cve/6.1 последний `0938-CVE-2026-146208` | новых CVE нет |
+| `Bouteillepleine/OnePlus-KsuNext_NMS` origin/master | без изменений (`28f1cb3`, == merge-base) | брать нечего |
+| `Bouteillepleine/OPlus-Kernels_SUSFS_NMS` master | обновлён 31.12.2026: форма отчётов, POCO X7 Pro, пины KernelSU Next v3.5.0 и kernel_patches с CVE-2026-146208 | к нашему форку/13R не относится |
+| `patches/common` оттуда | `oplus_plc.patch` (v1-драйвер `oplus_chg.ko`, на 13R `oplus_chg_v2.ko`), `oplus_usb900.patch` (обычный USB-порт 500→900 мА), `alarmtimer_wakeup_time.patch` (дубль наших 0177–0180), `f2fs_old_build_names`, `bbg_fixes`, `oplus_pps` (источник нашего 0354) | ничего не добавлено |
+| YAAP SM8650 `sixteen` | новые коммиты после v26-разбора: `2b3b219fd3`, `6824bb6548`, `c0a9505dc2`, `5e93f0630c`, `834d47f82b`, `f66a62bf95`, `d36ccda431` | взяты 0362/0363; остальное — см. ниже |
+| апстримы KSU/SUSFS/NoMount/VPNHide | susfs4ksu `gki-android14-6.1` `46a45be8` (пин `c18c45c`), KernelSU-Next dev новее пина `5d63ab5`, NoMount main v1.4.3 `45acd7e0`, vpnhide без изменений `6022782536` | пару KSU+SUSFS не двигал: пины связаны, меняются только вместе и с проверкой на устройстве |
+
+### Кандидаты YAAP и вердикты
+| Кандидат | Вердикт | Причина |
+|---|---|---|
+| `6824bb6548` mm/page_alloc: give critical tasks faster page allocation paths | **Включено (0362)** | Для критических задач (oom_score_adj <= -900): skip `drain_all_pages()` в `__alloc_pages_direct_reclaim()` и повтор с `ALLOC_MIN_RESERVE` перед `trace_android_vh_should_alloc_pages_retry` в `__alloc_pages_slowpath()` |
+| `2b3b219fd3` + `c0a9505dc2` mm: skip slab shrinking and compaction for critical tasks | **Включено (0363)** | Для критических задач `shrink_slab()` bypass и `__compact_finished()` → `COMPACT_SUCCESS`; в вендорном vmscan.c нет готового `task_is_critical()`, хелпер добавлен в начало `compaction.c` и `vmscan.c` |
+| `5e93f0630c` sched/fair: Fix cpu_util runnable_avg arithmetic | Не применимо | В вендорном `fair.c` (12722 строки) нет `cpu_util()` с runnable-бустом — только `cpu_util_next`/`cpu_util_without` и `cpu_util_cfs`; править нечего |
+| `834d47f82b`, `f66a62bf95` UPSTREAM binder UAF (`binder_free_transaction()`, `binder_thread_release()`) | Уже есть | CVE-шаг применяет `0901-CVE-2026-64469` и `0902-CVE-2026-64468` (подтверждено логом v26/v27); дубль не нужен |
+| `d36ccda431` gki_defconfig: disable PSI | Не включено | Только конфиг; config gate пропускает лишь `CONFIG_VPNHIDE` |
+
+### Детали 0362/0363 (вендор 6.1.157, ревизия `7a7ae28e849b0f9b42b8b6fc26feebe1864bf7ac`)
+- Хелпер (11 строк): `#define CRITICAL_OOM_SCORE_ADJ (-900)`; `task_is_critical()` = false для `PF_KTHREAD`, false при `!current->signal`, иначе `READ_ONCE(current->signal->oom_score_adj) <= -900`. В `page_alloc.c` вставлен после второго `#include <trace/hooks/mm.h>` (строка 91, перед `fpi_t`); в `compaction.c` — после `#include "internal.h"` (строка 26, перед `#ifdef CONFIG_COMPACTION`); в `vmscan.c` — после `#include "swap.h"` (строка 68, перед `#define CREATE_TRACE_POINTS`).
+- 0362: `if (!skip_pcp_drain && task_is_critical()) skip_pcp_drain = true;` после `trace_android_vh_drain_all_pages_bypass` (вендор 5442–5445); блок `if (task_is_critical() && !(alloc_flags & ALLOC_MIN_RESERVE)) { alloc_flags |= ALLOC_MIN_RESERVE; goto retry; }` перед `trace_android_vh_should_alloc_pages_retry` (вендор 5895) — в вендоре над хуком стоит блок `CONFIG_CONT_PTE_HUGEPAGE` (5869–5893), поэтому хунк YAAP сдвинут под него. 20 вставок.
+- 0363: `if (!bypass && task_is_critical()) bypass = true;` после `trace_android_vh_compact_bypass` (вендор 2166) и после `trace_android_vh_shrink_slab_bypass` (вендор 1016). 30 вставок (15+15). Вендорные хуки `trace_android_vh_compact_bypass`, `trace_android_vh_shrink_slab_bypass`, `trace_android_vh_drain_all_pages_bypass`, `trace_android_vh_should_alloc_pages_retry` присутствуют; `ALLOC_MIN_RESERVE` уже используется в page_alloc.c (строка 4601).
+- CVE-патчи 6.1 (50 файлов из `common/cve/6.1` скачаны и проверены) не трогают `mm/page_alloc.c`, `mm/compaction.c`, `mm/vmscan.c` — контекст до extras совпадает с сырым вендором.
+- Dry-run: на свежих копиях вендора поверх уже применённых vmscan-патчей 0170/0350/0351/0352 — чисто и с `-F 3`, и с `-F 0`; guard: `353 patches, unique prefixes and subjects`, selftest 8/8.
+
+### Зарядка: что проверено
+- DTS 13R (`oplus-chg-23851.dtsi`, 2470 строк; `oplus-chg-23867-pps.dtsi`, 18 строк): `oplus,vooc_power_max_w = <80>` (строка 429), `oplus,vooc_curr_max = CP_CURR_LIMIT_7BIT_15_0A` (426), `oplus,voocphy_current_default = <73>`, `oplus_spec,cool_down_vooc_curr_ma = <1200 1500 2000 2500 3000 3000>` (344), узлы PLC (`oplus,plc_soc = <90>`). Базовый `oplus,protocol_list` = VOOC 80 / PD 18 / QC 18; региональный дочерний узел (`oplus,region_id = 0x44 0xA7`) добавляет только PPS 55. Значит, для оригинального SuperVOOC-блока региональной привязки нет; extra 0354 (v25) уже даёт PPS 55 Вт во всех регионах для сторонних PPS-зарядок.
+- `oplus_chg_v2.ko` и DTS/DTBO — вендорные, в Image-only сборке не пересобираются; кривую зарядки ядром не изменить. `oplus_plc.patch` — для v1-драйвера (`oplus_chg.ko`), `oplus_usb900.patch` — только обычный USB-порт (500→900 мА), к оригинальному блоку не относятся.
+- Наблюдаемые ~30 Вт скорее всего: кривая заряда/температура батареи (при нагреве ток снижается), зарядка при включённом экране, кабель/разъём или модель блока. Пользователю предложена диагностика: надпись на экране блокировки (SuperVOOC 80W / 55W / PD), температура батареи, `dmesg | grep -iE 'oplus_chg|vooc|pps' | tail -40`, нагрев в первые 10 минут.
+
+### Замечание по alarmtimer (снятое противоречие)
+Локальный dry-run 0177 на сыром вендорном `kernel/time/alarmtimer.c` (ревизия `7a7ae28`) падал на хунке #2: в сыром файле `pm_wakeup_event(dev, 2 * MSEC_PER_SEC);` (строка 284), а 0177 ждёт `ktime_to_ms(min) + 1`. В CI 0177–0180 применяются чисто, потому что шаг «Apply Optimisation patches» (до extras) сам патчит `kernel/time/alarmtimer.c` (лог v26, строка ~6792: «patching file kernel/time/alarmtimer.c»). Патч `alarmtimer_wakeup_time.patch` от Bouteillepleine не нужен — 0177–0180 уже делают то же самое.
+
+### Сборка и проверки
+**CI v27 (run 53079240742, ветка `v27`, head `88f39745d9ea683c3944d8af3477ae39843a7ed2`, dispatched 2027-01-01T02:59:41Z, success 03:06:04Z, ~6,5 мин; make_release=false, patches_ref=main, ksu_options pinned KSUN).** Лог `tools/v28/log_v27.txt` (20311 строк).
+- Extra guard: `353 patches, unique prefixes and subjects`; `Extra patch guard: 1 duplicate(s) already handled by the CVE step` (0161, CVE-2026-146208).
+- 0362 → `mm/page_alloc.c`, 0363 → `mm/compaction.c`, `mm/vmscan.c`: применились без fuzz/offset; в extras-секции лога нет FAILED/rejects.
+- CVE-шаг: `0901-CVE-2026-64469` (binder: fix UAF in binder_thread_release), `0902-CVE-2026-64468` (binder: fix UAF in binder_free_transaction), `0938-CVE-2026-146208` — applied.
+- KMI: `3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`.
+- Config gate: `matches the known-good baseline apart from 1 allowed option(s): CONFIG_VPNHIDE`; BORE `active at boot`, ADIOS `default`.
+- AutoFDO: AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 `a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa`.
+
+**Релиз op13r-v27** (target `88f39745d9ea683c3944d8af3477ae39843a7ed2`, опубликован 2027-01-01T03:46:55Z, not draft/prerelease, 3 ассета; заметки `tools/v28/rel_v27.md`, readback `tools/v28/rel_v27_readback.md`, 10651 байт, 0 mojibake, 0 плейсхолдеров):
+- `v27_boot.img` 201326592, sha256 `a39f33b007e4a2212615aa7fb89440d0576b6bdea2b7c2978e0ce4aee2348e1a`;
+- `v27_AK3_OP13r_android14-6.1.157_KSUN_33780_NMS_1.36.19.zip` 18799380, sha256 `d1c95e34b391700d1b0829d6d8d8fd9628d67447b192eae3d19a1412bcfbff76`;
+- `v27_ReKernel_OP13r_android14-6.1.zip` 15474, sha256 `0d6bea3de3e0460caba1cda15a0bf244fc60c7b0503a88a3cc24d1404f14fd14`;
+- Image 38566400, sha256 `5f64ffdf29bbb9e21cd4143d0857114d9635a8ee80d40536c959014167892b03` (v26 `8010fc8e…`).
+- Артефакты CI: AK3 18376947538, ReKernel 18377426341, matrix.json 18377202495, ccache-binary 18375899441. `OP13r_A16.txt`: android14-6.1.157 / A16 / KSUN / 33780 / v2.4.0; `module.prop`: Re-Kernel v11.7-ac08296; `kernel.release`: `6.1.157-android14-11-o-gf068d80bf43b`.
+- **v27 на устройстве не проверялся**; проверенный релиз — v26 (31.12.2026), откат на v26/v25/v24.
