@@ -38,9 +38,11 @@ Signed-off-by: rssu. <rissu.ntk@gmail.com>
 Signed-off-by: Tashfin Shakeer Rhythm <tashfinshakeerrhythm@gmail.com>
 
 Backport from Klozz/kernel_oneplus_sm8650_oss (Yuki-17.0) commit
-de3484b728. Sizes env.loop_max from busiest->cfs.h_nr_queued inside the
-retry loop so detach_tasks() does not rescan the same runqueue twice.
-Verified against fair.c after extras 0049 and 0347.
+de3484b728. Sizes env.loop_max inside the retry loop so detach_tasks()
+does not rescan the same runqueue twice. 6.1.157 has no
+cfs_rq::h_nr_queued (introduced later); the equivalent here is
+busiest->cfs.h_nr_running, the hierarchical runnable count of fair
+tasks on that rq. Verified against fair.c after extras 0049 and 0347.
 ---
  kernel/sched/fair.c | 7 +++++--
  1 file changed, 5 insertions(+), 2 deletions(-)
@@ -59,9 +61,9 @@ Verified against fair.c after extras 0049 and 0347.
  		update_rq_clock(busiest);
  
 +		if (!env.loop_max)
-+			env.loop_max  = min(sysctl_sched_nr_migrate, busiest->cfs.h_nr_queued);
++			env.loop_max  = min(sysctl_sched_nr_migrate, busiest->cfs.h_nr_running);
 +		else
-+			env.loop_max  = min(env.loop_max, busiest->cfs.h_nr_queued);
++			env.loop_max  = min(env.loop_max, busiest->cfs.h_nr_running);
 +
  		/*
  		 * cur_ld_moved - load moved in current iteration
