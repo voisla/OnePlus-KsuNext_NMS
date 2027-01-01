@@ -239,3 +239,56 @@ dmesg | grep -i -E 'adios|bore'
 - Image 38566400, sha256 `5f64ffdf29bbb9e21cd4143d0857114d9635a8ee80d40536c959014167892b03` (v26 `8010fc8e…`).
 - Артефакты CI: AK3 18376947538, ReKernel 18377426341, matrix.json 18377202495, ccache-binary 18375899441. `OP13r_A16.txt`: android14-6.1.157 / A16 / KSUN / 33780 / v2.4.0; `module.prop`: Re-Kernel v11.7-ac08296; `kernel.release`: `6.1.157-android14-11-o-gf068d80bf43b`.
 - **v27 на устройстве не проверялся**; проверенный релиз — v26 (31.12.2026), откат на v26/v25/v24.
+
+
+## 10. v28 (01.01.2027): планировщик/таймеры/workqueue и видеотракт — extras 0364–0376
+
+Запрос пользователя: «пройдись по всему коду оптимизация и фиксы и надо бы в общем при видео снижение потребление». Сделана подборка свежих upstream-стабильных (6.1.160–6.1.189) и Klozz-коммитов, применимых к вендорному 6.1.157 без новых Kconfig-символов и без изменения ABI. Итог: **13 патчей (0364–0376)**, всего 366 extras; ветка `v28`, head `4aaf7ef38738b682743fb6c51750d76258e5115a` (родитель — master `5729ec2`).
+
+### Состав v28
+| # | Патч | Источник | Файлы | Суть |
+|---|---|---|---|---|
+| 0364 | sched/fair: Check CPU capacity before comparing group types during load balance | stable 6.1.188 `16b318dcb549` / upstream `50b101f6e586` | `kernel/sched/fair.c` | проверка misfit-группы перенесена до сравнения типов групп (взят только hunk 1: второго экземпляра в вендоре нет) |
+| 0365 | sched/fair: Check root_domain::overload value before update | Klozz `2fd887e891` | `kernel/sched/fair.c` | `rd->overload` пишется только при изменении значения |
+| 0366 | sched/fair: do not scan twice in detach_tasks() | Klozz `de3484b728` | `kernel/sched/fair.c` | `env.loop_max` считается под `rq_lock`; в 6.1.157 нет `cfs_rq::h_nr_queued` → используется `busiest->cfs.h_nr_running` |
+| 0367 | tick/nohz: Avoid unused timekeeping_max_deferment() calls | Klozz `177baf030e` | `kernel/time/tick-sched.c` | `timekeeping_max_deferment()` только на CPU с do_timer, иначе `KTIME_MAX` |
+| 0368 | hrtimer: Avoid pointless reprogramming in __hrtimer_start_range_ns() | upstream `d19ff16c11db` / stable `61397c2ab2a7` | `kernel/time/hrtimer.c` | при `in_hrtirq` повторное программирование clock event не делается (ранний выход после `enqueue_hrtimer()`) |
+| 0369 | workqueue: Fix NULL current_pwq deref in flush dependency check | stable 6.1.189 `cc190a6a1d20` | `kernel/workqueue.c` | проверка `worker->current_pwq` перед разыменованием |
+| 0370 | BACKPORT: workqueue: Reduce expensive locks for unbound workqueue | Klozz `62696dc9de` | `kernel/workqueue.c` | блокировка пула в `flush_workqueue_prep_pwqs()` берётся только при смене пула |
+| 0371 | media: videobuf2: Fix device reference leak in vb2_dc_alloc error path | stable 6.1.160 `08fdc582fb60` | `drivers/media/common/videobuf2/videobuf2-dma-contig.c` | `put_device(buf->dev)` в ошибке `dma_alloc` |
+| 0372 | media: v4l2-ctrls-request: add NULL check in v4l2_ctrl_request_complete() | stable 6.1.183 `96329cb192ea` | `drivers/media/v4l2-core/v4l2-ctrls-request.c` | чистый `goto error` при NULL от `media_request_object_find()` |
+| 0373 | media: hevc: add bounded tile-count helpers | stable 6.1.189 `4a0a3732c7e3` | `include/media/v4l2-hevc.h` (новый) | `v4l2_hevc_pps_num_tile_columns()/tile_rows()` с границами `column_width_minus1[20]`/`row_height_minus1[22]` |
+| 0374 | media: v4l2-ctrls: validate HEVC tile counts | stable 6.1.189 `975e01804889` | `drivers/media/v4l2-core/v4l2-ctrls-core.c` | `num_tile_columns_minus1`/`num_tile_rows_minus1` в границах массивов, иначе `-EINVAL` (зависит от 0373) |
+| 0375 | media: v4l2-ctrls: validate HEVC active reference counts | stable 6.1.183 `3299c3905f3f` | `drivers/media/v4l2-core/v4l2-ctrls-core.c` | `num_ref_idx_l0/l1_active_minus1 < V4L2_HEVC_DPB_ENTRIES_NUM_MAX` |
+| 0376 | udmabuf: Do not create malformed scatterlists | stable 6.1.184 `49ff67f4f88f` | `drivers/dma-buf/udmabuf.c` | при ошибке `sg_alloc_table_from_pages()` нет повторного освобождения таблицы |
+
+### Отброшено KMI-гейтом
+- `c737f40bd202` (media: vb2: use ssize_t for vb2_read/vb2_write, stable 6.1.183) — меняет тип возврата экспортируемого `vb2_read`: CI run `53090564672` (14 патчей, компиляция прошла) упал на KMI: `vb2_read: 0xf618b20c != 0x6b862f1c` (1 CRC changed). Патч удалён, 0373–0377 перенумерованы в 0372–0376 (коммит `4aaf7ef`). Повторно не добавлять.
+
+### Ранее разобранные кандидаты (исключены, см. также v27-подборку)
+- дубли: `39d707097a08` (=0049), `cfabe909e6` (=0154), `77193fc82578` (=0011), `4da2b897283c` (=0001), `31640cb7452e` (=0014), `463147b7aac3` (=0147);
+- не ложатся на вендор: `28e52c784cfc`/`04363a6de58f` (PELT lost idle time), `5b4634b2c8d3` (нужны переименования 6.1.158), `1e5ca82eee59` (нужен `timer_shutdown_sync()`), `94b32b473914`/`dd7f1e572f44` (`ubuf->sg_dir`), YAAP util_est-серия (`619a34104d1a`/`f105954eb6a1`/`e96e6e2e7fe2`), sai-g3p (EEVDF), Klozz task_h_load/backlink (`db2808d599`/`5f65f2a371`/`a268dd94cf`), `de97cc9d33d1` (SMT);
+- `2627e17e4c51` (revert роста `max_newidle_lb_cost`) оставлен как есть;
+- пины KSU/SUSFS/VPNHide не двигались (`5d63ab513a65` / `c18c45ccfdd8` / `6022782536db`), NoMount main v1.4.3 (`45acd7e0`) подтягивается автоматически.
+
+### Потребление при видео — что реально меняется
+- Декодер (venus), GPU (KGSL), дисплей/LTPO, cpufreq-hw, devfreq и DTS/DTBO — вендорные модули (`*.ko`), в Image-only сборке не пересобираются; частоты/напряжения декодера и GPU, политика LTPO и регулятор экрана этим ядром не меняются.
+- Что может снизить накладные расходы во время воспроизведения: меньше лишних перепрограммирований hrtimer и вызовов `timekeeping_max_deferment()` (0367/0368 — таймерный путь, чаще спит CPU), меньше работы планировщика при балансировке (0364–0366), дешевле блокировки в flush workqueue (0369/0370).
+- 0371–0376 — корректность/утечки/валидация параметров HEVC и dma-buf на пути буферов, а не «экономия ватт».
+- Прямых замеров энергопотребления на 13R нет; цифры не заявлялись. Основной расход при видео задают экран (refresh rate, яркость, LTPO), декодер и приложение; из ядровых рычагов в сборке уже есть schedutil + BORE, ADIOS, AutoFDO/MLGO.
+
+### Сборка и проверки
+**CI v28 (run 53091382023, ветка `v28`, head `4aaf7ef38738b682743fb6c51750d76258e5115a`, 2027-01-01T04:57:18Z → 05:04:16Z, success; job build 6m 40s, сборка ядра 3m 57s; make_release=false, patches_ref=main, ksu_options pinned KSUN).** Лог `tools/v28/job_v28d.txt` (19538 строк).
+- Extra guard: self-test 8/8, `366 patches, unique prefixes and subjects`; 1 дубль уже обработан CVE-шагом. Все 13 патчей 0364–0376 применились (только offset'ы, fuzz/rejects нет); 0373 создаёт `include/media/v4l2-hevc.h`.
+- Попытки до этого: run `53089308000` — ошибка компиляции 0366 (`no member named 'h_nr_queued' in 'struct cfs_rq'`) → исправлено на `cfs.h_nr_running` (коммит `f9dfbb5`); run `53090564672` — компиляция прошла, KMI-гейт: `vb2_read` CRC (`0xf618b20c != 0x6b862f1c`) → 0372 удалён (коммит `4aaf7ef`).
+- KMI: `3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`.
+- Config gate: self-test 10/10, `matches the known-good baseline apart from 1 allowed option(s): CONFIG_VPNHIDE`.
+- BORE: `active at boot`; ADIOS: `default`; AutoFDO: AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 `a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa`.
+- Local dry-run (`tools/v29/dry5`, вендор + приоры 0010/0011/0049/0086/0154/0162/0347): все 13 патчей rc=0, rejects нет.
+
+**Релиз op13r-v28** (target `4aaf7ef38738b682743fb6c51750d76258e5115a`, опубликован 2027-01-01T05:07:53Z, not draft/prerelease, 3 ассета; заметки `tools/v28/rel_v28.md`, readback `tools/v28/rel_v28_readback.md` 9468 символов, 0 mojibake, 0 плейсхолдеров):
+- `v28_boot.img` 201326592, sha256 `324cdbc392c52e08f2ae289b4d510528028d52cee54723156d2172159bbf761e` (kernel==src true);
+- `v28_AK3_OP13r_android14-6.1.157_KSUN_33780_NMS_1.36.19.zip` 18799794, sha256 `4d31a11be658196c3a488a4c77a084e6431708c69cf11af34a76707db02b0cca` (внутренний Image sha256 `3cf00dbd838a283d9f26606c78f89a8ae91a8a893bd456d5f15d8478bd0b657f` = Image из артефакта);
+- `v28_ReKernel_OP13r_android14-6.1.zip` 15473, sha256 `16b039fdbd0855bd3ffbc8627cfba06e6cbd15ba7b2048fe9ba248a66bdb741d` (Re-Kernel v11.7-ac08296).
+- Image 38566400, sha256 `3cf00dbd838a283d9f26606c78f89a8ae91a8a893bd456d5f15d8478bd0b657f` (v27 `5f64ffdf…`). Артефакты CI: AK3 18382084872, ReKernel 18383000549, matrix.json 18381419240, ccache-binary 18382286566. `OP13r_A16.txt`: android14-6.1.157 / A16 / KSUN / 33780 / v2.4.0; `kernel.release`: `6.1.157-android14-11-o-gf068d80bf43b`.
+- **v28 (как и v27) на устройстве не проверялся**; проверенный релиз — v26 (31.12.2026, «работает»); откат на v26/v27/v25/v24.
