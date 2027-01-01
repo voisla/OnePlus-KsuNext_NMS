@@ -1,0 +1,85 @@
+From: John Galt <johngaltfirstrun@gmail.com>
+Date: Thu, 23 Jul 2026 12:33:27 -0400
+Subject: [PATCH] mm: skip slab shrinking and compaction for critical tasks
+
+Based on logic from android_vh_shrink_slab_bypass and
+android_vh_compact_bypass vendor hooks.
+
+Critical tasks are userspace tasks with oom_score_adj <= -900 (the same
+definition extras 0360/0361 use in binder). For them, treat slab
+shrinking (shrink_slab()) as bypassed and finish compaction early
+(__compact_finished()), keeping reclaim paths short for system_server
+and top-app tasks.
+
+Ported from YAAP/kernel_oneplus_sm8650 sixteen 2b3b219fd3 (with
+c0a9505dc2 that moved task_is_critical() out of the CONFIG_LRU_GEN
+scope), adapted to the vendor 6.1.157 compaction.c/vmscan.c context.
+The vendor vmscan.c has no task_is_critical() helper to relocate, so
+the helper is added once near the top of each file.
+---
+ mm/compaction.c | 15 +++++++++++++++
+ mm/vmscan.c     | 15 +++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -25,6 +25,19 @@
+ #include <linux/psi.h>
+ #include "internal.h"
+ 
++#define CRITICAL_OOM_SCORE_ADJ	(-900)
++
++static __always_inline bool task_is_critical(void)
++{
++	if (current->flags & PF_KTHREAD)
++		return false;
++
++	if (unlikely(!current->signal))
++		return false;
++
++	return READ_ONCE(current->signal->oom_score_adj) <= CRITICAL_OOM_SCORE_ADJ;
++}
++
+ #ifdef CONFIG_COMPACTION
+ /*
+  * Fragmentation score check interval for proactive compaction purposes.
+@@ -2164,6 +2177,8 @@ static enum compact_result __compact_fin
+ 	}
+ 
+ 	trace_android_vh_compact_bypass(cc, &bypass);
++	if (!bypass && task_is_critical())
++		bypass = true;
+ 	if (bypass)
+ 		return COMPACT_SUCCESS;
+ 
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -67,6 +67,19 @@
+ #include "internal.h"
+ #include "swap.h"
+ 
++#define CRITICAL_OOM_SCORE_ADJ	(-900)
++
++static __always_inline bool task_is_critical(void)
++{
++	if (current->flags & PF_KTHREAD)
++		return false;
++
++	if (unlikely(!current->signal))
++		return false;
++
++	return READ_ONCE(current->signal->oom_score_adj) <= CRITICAL_OOM_SCORE_ADJ;
++}
++
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/vmscan.h>
+ 
+@@ -1014,6 +1027,8 @@ unsigned long shrink_slab(gfp_t gfp_mask
+ 	bool bypass = false;
+ 
+ 	trace_android_vh_shrink_slab_bypass(gfp_mask, nid, memcg, priority, &bypass);
++	if (!bypass && task_is_critical())
++		bypass = true;
+ 	if (bypass)
+ 		return 0;
+ 

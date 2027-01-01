@@ -1,0 +1,67 @@
+From: John Galt <johngaltfirstrun@gmail.com>
+Date: Thu, 23 Jul 2026 09:23:55 -0400
+Subject: [PATCH] mm/page_alloc: give critical tasks faster page allocation paths
+
+Logic based on android_vh_drain_all_pages_bypass and
+android_vh_alloc_pages_reclaim_bypass, to skip the most expensive
+operations in the slowpath here (or in case of latter hook, retry with
+additional memory reserve access).
+
+Critical tasks are userspace tasks with oom_score_adj <= -900 (the same
+definition extras 0360/0361 use in binder). For them:
+- skip drain_all_pages() in __alloc_pages_direct_reclaim();
+- retry with ALLOC_MIN_RESERVE before going into reclaim/compaction in
+  __alloc_pages_slowpath().
+
+Ported from YAAP/kernel_oneplus_sm8650 sixteen 6824bb6548f4, adapted to
+the vendor 6.1.157 page_alloc.c context (the extra
+CONFIG_CONT_PTE_HUGEPAGE block sits above
+trace_android_vh_should_alloc_pages_retry, so the hunk is placed right
+before that hook call).
+---
+ mm/page_alloc.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -90,6 +90,19 @@
+ #undef CREATE_TRACE_POINTS
+ #include <trace/hooks/mm.h>
+ 
++#define CRITICAL_OOM_SCORE_ADJ	(-900)
++
++static __always_inline bool task_is_critical(void)
++{
++	if (current->flags & PF_KTHREAD)
++		return false;
++
++	if (unlikely(!current->signal))
++		return false;
++
++	return READ_ONCE(current->signal->oom_score_adj) <= CRITICAL_OOM_SCORE_ADJ;
++}
++
+ /* Free Page Internal flags: for internal, non-pcp variants of free_pages(). */
+ typedef int __bitwise fpi_t;
+ 
+@@ -5441,6 +5454,8 @@ retry:
+ 		unreserve_highatomic_pageblock(ac, false);
+ 		trace_android_vh_drain_all_pages_bypass(gfp_mask, order,
+ 			alloc_flags, ac->migratetype, *did_some_progress, &skip_pcp_drain);
++		if (!skip_pcp_drain && task_is_critical())
++			skip_pcp_drain = true;
+ 		if (!skip_pcp_drain)
+ 			drain_all_pages(NULL);
+ 		drained = true;
+@@ -5892,6 +5907,11 @@ retry:
+ 	}
+ #endif
+ 
++	if (task_is_critical() && !(alloc_flags & ALLOC_MIN_RESERVE)) {
++		alloc_flags |= ALLOC_MIN_RESERVE;
++		goto retry;
++	}
++
+ 	trace_android_vh_should_alloc_pages_retry(gfp_mask, order, &alloc_flags,
+ 		ac->migratetype, ac->preferred_zoneref->zone, &page, &should_alloc_retry);
+ 	if (should_alloc_retry)
