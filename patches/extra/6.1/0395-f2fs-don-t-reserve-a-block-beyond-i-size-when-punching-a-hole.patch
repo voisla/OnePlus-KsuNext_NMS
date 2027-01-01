@@ -1,0 +1,107 @@
+From: Karim Al Houssam al Jobeily <karimjobeily@gmail.com>
+Date: Fri,  1 Jan 2027 13:41:09 +0200
+Subject: [PATCH 1/2] f2fs: don't reserve a block beyond i_size when punching a hole
+
+fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE) must not change
+the file size.  On f2fs the file is larger after a power cut when the
+hole starts inside the file and ends, not block aligned, in a block
+that lies beyond i_size:
+
+  # mkfs.f2fs -q -f /dev/vdb; mount /dev/vdb /mnt
+  # xfs_io -f -c "pwrite -q 0 500000" -c fsync /mnt/f
+  # sync
+  # xfs_io -c "fpunch 0 1000000" -c fsync /mnt/f
+  # stat -c "%s bytes, %b sectors" /mnt/f
+  500000 bytes, 8 sectors
+  # xfs_io -x -c shutdown /mnt; umount /mnt; mount /dev/vdb /mnt
+  # stat -c "%s bytes, %b sectors" /mnt/f
+  1003520 bytes, 8 sectors
+
+The hole ends in block 244, which lies beyond i_size.
+f2fs_punch_hole() calls fill_zero() to zero the first 576 bytes of that
+block, and fill_zero() reserves the block to do so.  fsync writes the
+node block with the reserved block, and do_recover_data() extends
+i_size to the end of that block, because the inode does not have
+FADVISE_KEEP_SIZE_BIT set.  With a hole that ends 16G further, the
+file is 16G large after recovery.  Without a power cut, the reserved
+block stays allocated beyond i_size: these are the 8 sectors above.
+
+Commit e8ed90a6d9a4 ("f2fs: keep isize once block is reserved cross
+EOF") stopped setting the bit for every FALLOC_FL_KEEP_SIZE request
+and set it where blocks are preallocated.  Commit 17cd07ae9507 ("f2fs:
+fix to set KEEP_SIZE bit in f2fs_zero_range") set it again for zero
+range.  Punch hole was left out.
+
+A block that lies entirely beyond i_size has no data to zero, so do
+not call fill_zero() for it.  Nothing is reserved then, and the size
+stays as it is.  Today only the last block of a hole can be such a
+block, because f2fs_fallocate() returns early for a hole that starts
+at or beyond i_size.  The helper checks all three callers, so that it
+stays correct when that early return goes away.
+
+An AI coding assistant (Claude) was used to write the power-cut test
+that found this, to find the cause, and to write this patch and its
+description.
+
+Fixes: e8ed90a6d9a4 ("f2fs: keep isize once block is reserved cross EOF")
+Cc: stable@vger.kernel.org
+Signed-off-by: Karim Al Houssam al Jobeily <karimjobeily@gmail.com>
+
+Backport of the linux-f2fs-devel patch by Karim Jobeily (01.01.2027),
+1/2 of the punch-hole series. Adds punch_fill_zero(), which skips
+fill_zero() for a block that starts at or beyond i_size, and uses it
+for the three fill_zero() calls in f2fs_punch_hole(). Upstream uses
+F2FS_BLK_TO_BYTES()/F2FS_BLKSIZE(); the vendor fs/f2fs/file.c works
+in pages (PAGE_SHIFT/PAGE_SIZE), so the helper tests
+((loff_t)bidx << PAGE_SHIFT) >= i_size_read(inode). Verified against
+vendor fs/f2fs/file.c with no other extras.
+---
+ fs/f2fs/file.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -3017,6 +3017,20 @@
+ 	return 0;
+ }
+ 
++/*
++ * Zero the part of a block that a hole covers.  A block that lies entirely
++ * beyond i_size has no data to zero.  fill_zero() would reserve it, and
++ * roll-forward recovery would then extend i_size to cover it.
++ */
++static int punch_fill_zero(struct inode *inode, pgoff_t bidx,
++					loff_t start, loff_t len)
++{
++	if (((loff_t)bidx << PAGE_SHIFT) >= i_size_read(inode))
++		return 0;
++
++	return fill_zero(inode, bidx, start, len);
++}
++
+ static int f2fs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
+ {
+ 	pgoff_t pg_start, pg_end;
+@@ -3034,19 +3048,19 @@
+ 	off_end = (offset + len) & (PAGE_SIZE - 1);
+ 
+ 	if (pg_start == pg_end) {
+-		ret = fill_zero(inode, pg_start, off_start,
++		ret = punch_fill_zero(inode, pg_start, off_start,
+ 						off_end - off_start);
+ 		if (ret)
+ 			return ret;
+ 	} else {
+ 		if (off_start) {
+-			ret = fill_zero(inode, pg_start++, off_start,
++			ret = punch_fill_zero(inode, pg_start++, off_start,
+ 						PAGE_SIZE - off_start);
+ 			if (ret)
+ 				return ret;
+ 		}
+ 		if (off_end) {
+-			ret = fill_zero(inode, pg_end, 0, off_end);
++			ret = punch_fill_zero(inode, pg_end, 0, off_end);
+ 			if (ret)
+ 				return ret;
+ 		}

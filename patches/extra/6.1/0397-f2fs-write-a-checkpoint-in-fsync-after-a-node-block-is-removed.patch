@@ -1,0 +1,192 @@
+From: Karim Al Houssam al Jobeily <karimjobeily@gmail.com>
+Date: Fri,  1 Jan 2027 13:39:45 +0200
+Subject: [PATCH] f2fs: write a checkpoint in fsync after a node block is removed
+
+Roll-forward recovery replays the node blocks that were written after
+the last checkpoint.  For every block address in such a node block it
+looks at the address that the checkpoint has in the same place, and
+frees the old block if the address is gone.  This recovers the data
+blocks that a truncate took out of a node block.  It does not recover
+the node blocks that a truncate removed as a whole: they are not
+written again, so there is nothing to replay.  Recovery keeps them as
+they are in the checkpoint, with all the data blocks they point to.
+
+If the file is extended again before it is fsynced, the data that was
+truncated away is back in the file after a power cut:
+
+  # mkfs.f2fs -q -f /dev/vdb; mount /dev/vdb /mnt
+  # xfs_io -f -c "pwrite -q -S 0x61 0 8M" -c fsync /mnt/f
+  # sync
+  # xfs_io -c "truncate 0" -c "truncate 8M" -c fsync /mnt/f
+  # od -A d -t x1 /mnt/f
+  0000000 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  *
+  8388608
+  # xfs_io -x -c shutdown /mnt; umount /mnt; mount /dev/vdb /mnt
+  # od -A d -t x1 /mnt/f
+  0000000 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  *
+  3575808 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61
+  *
+  8388608
+
+The first 873 blocks are addressed from the inode block, which fsync
+wrote, so they are freed.  The two direct node blocks behind them come
+back.  The same happens with fdatasync, when a write beyond the old
+data extends the file, and when FALLOC_FL_COLLAPSE_RANGE shrinks it.
+A 64M file got more than 56M of its old data back.
+
+If the file is only shrunk, the node blocks stay attached beyond i_size
+after recovery.  Their space is lost [1], fsck.f2fs does not report
+them, and the old data is back as soon as the file grows:
+
+  # xfs_io -f -c "pwrite -q -S 0x61 0 8M" -c fsync /mnt/f
+  # sync
+  # xfs_io -c "truncate 4096" -c fsync /mnt/f
+  # xfs_io -x -c shutdown /mnt; umount /mnt; mount /dev/vdb /mnt
+  # stat -c "%s bytes, %b sectors" /mnt/f
+  4096 bytes, 9424 sectors
+  # xfs_io -c "truncate 8M" /mnt/f
+  # od -A d -t x1 /mnt/f
+  0000000 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61
+  *
+  0004096 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  *
+  3575808 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61
+  *
+  8388608
+
+generic/101 tests the first sequence, but with files of 125K and 253K,
+which have no node block besides the inode.
+
+Recovery cannot find out which node blocks are gone: a direct node
+block below an indirect one is removed without a trace in any block
+that fsync writes.  So remember the inode when one of its node blocks
+that is on disk is removed, and let the next fsync of that inode write
+a checkpoint.  The mark is kept in the ino management, like
+XATTR_DIR_INO: it does not depend on the inode staying in memory, and
+the next checkpoint drops it.
+
+A node block that was never written cannot come back, and recovery
+releases a removed xattr node block since commit f5924de8867c ("f2fs:
+release a removed xattr node in roll-forward recovery").  Neither sets
+the mark.
+
+Writing a checkpoint in fsync after every truncate was proposed for an
+earlier version of [1] and turned down, because truncate followed by
+fsync is common [2].  Here fsync writes one only after a truncate
+removed a node block that is on disk.  A file whose blocks are all
+addressed from the inode block, which is up to 873 blocks with the
+default options, never needs it: 100 rounds of "truncate to 0, write
+the file again, fsync" wrote no checkpoint for a 1M and for a 3M file,
+and 100 for an 8M file.
+
+This also gives back the space that [1] is about, and it does so
+without freeing blocks beyond i_size in recovery, where they cannot be
+told from blocks that FALLOC_FL_KEEP_SIZE preallocated.
+
+An AI coding assistant (Claude) was used to write the power-cut test
+that found this, to find the cause, and to write this patch and its
+description.
+
+[1] https://lore.kernel.org/linux-f2fs-devel/20250820075444.378907-1-wangxiaojun@vivo.com/
+[2] https://lore.kernel.org/linux-f2fs-devel/20250807084442.422751-1-wangxiaojun@vivo.com/
+
+Fixes: d624c96fb324 ("f2fs: add recovery routines for roll-forward")
+Cc: stable@vger.kernel.org
+Signed-off-by: Karim Al Houssam al Jobeily <karimjobeily@gmail.com>
+
+Backport of the linux-f2fs-devel patch by Karim Jobeily (01.01.2027):
+write a checkpoint on fsync when a node block that was on disk has
+been removed, so roll-forward recovery cannot resurrect it. Adds
+TRUNC_NODE_INO (before the vendor FLUSH_INO entry), CP_TRUNC_NODE
+(after the vendor CP_DEDUPED entry), the need_do_checkpoint() branch,
+the truncate_node() mark and the trace string. The vendor
+truncate_node()/set_node_addr() keep the original blk_addr in ni, so
+the ni.blk_addr != NEW_ADDR test works unchanged; the vendor
+checkpoint.c comment still lacked XATTR_DIR_INO and is updated.
+Verified against vendor fs/f2fs/{checkpoint.c,f2fs.h,file.c,node.c}
+after extras 0155 (f2fs.h only) and include/trace/events/f2fs.h
+with no other extras.
+---
+ fs/f2fs/checkpoint.c | 5 ++++-
+ fs/f2fs/f2fs.h | 2 ++
+ fs/f2fs/file.c | 2 ++
+ fs/f2fs/node.c | 10 ++++++++++
+ include/trace/events/f2fs.h | 3 ++-
+ 5 files changed, 20 insertions(+), 2 deletions(-)
+
+--- a/fs/f2fs/checkpoint.c
++++ b/fs/f2fs/checkpoint.c
+@@ -589,7 +589,10 @@
+ 	__remove_ino_entry(sbi, ino, type);
+ }
+ 
+-/* mode should be APPEND_INO, UPDATE_INO or TRANS_DIR_INO */
++/*
++ * mode should be APPEND_INO, UPDATE_INO, TRANS_DIR_INO, XATTR_DIR_INO or
++ * TRUNC_NODE_INO
++ */
+ bool f2fs_exist_written_data(struct f2fs_sb_info *sbi, nid_t ino, int mode)
+ {
+ 	struct inode_management *im = &sbi->im[mode];
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -338,6 +338,7 @@
+ 	UPDATE_INO,		/* for update ino list */
+ 	TRANS_DIR_INO,		/* for transactions dir ino list */
+ 	XATTR_DIR_INO,		/* for xattr updated dir ino list */
++	TRUNC_NODE_INO,		/* for ino list of truncated node blocks */
+ 	FLUSH_INO,		/* for multiple device flushing */
+ 	MAX_INO_ENTRY,		/* max. list */
+ };
+@@ -1278,6 +1279,7 @@
+ 	CP_RECOVER_DIR,
+ 	CP_XATTR_DIR,
+ 	CP_DEDUPED,
++	CP_TRUNC_NODE,
+ };
+ 
+ enum iostat_type {
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -1915,6 +1915,8 @@
+ 	else if (f2fs_exist_written_data(sbi, F2FS_I(inode)->i_pino,
+ 							XATTR_DIR_INO))
+ 		cp_reason = CP_XATTR_DIR;
++	else if (f2fs_exist_written_data(sbi, inode->i_ino, TRUNC_NODE_INO))
++		cp_reason = CP_TRUNC_NODE;
+ 
+ 	return cp_reason;
+ }
+--- a/fs/f2fs/node.c
++++ b/fs/f2fs/node.c
+@@ -961,6 +961,16 @@
+ 		f2fs_remove_orphan_inode(sbi, dn->nid);
+ 		dec_valid_inode_count(sbi);
+ 		f2fs_inode_synced(dn->inode);
++	} else if (ni.blk_addr != NEW_ADDR &&
++			dn->nid != F2FS_I(dn->inode)->i_xattr_nid) {
++		/*
++		 * Roll-forward recovery replays node blocks that were written.
++		 * It cannot see that a node block which is on disk was removed,
++		 * and would keep it with all the data blocks it points to.  Let
++		 * the next fsync of this inode write a checkpoint.  The xattr
++		 * node block is released by f2fs_recover_inline_xattr().
++		 */
++		f2fs_add_ino_entry(sbi, dn->inode->i_ino, TRUNC_NODE_INO);
+ 	}
+ 
+ 	clear_node_page_dirty(dn->node_page);
+--- a/include/trace/events/f2fs.h
++++ b/include/trace/events/f2fs.h
+@@ -140,7 +140,8 @@
+ 		{ CP_FASTBOOT_MODE,	"fastboot mode" },		\
+ 		{ CP_SPEC_LOG_NUM,	"log type is 2" },		\
+ 		{ CP_RECOVER_DIR,	"dir needs recovery" },		\
+-		{ CP_XATTR_DIR,		"dir's xattr updated" })
++		{ CP_XATTR_DIR,		"dir's xattr updated" },		\
++		{ CP_TRUNC_NODE,	"node is truncated" })
+ 
+ #define show_shutdown_mode(type)					\
+ 	__print_symbolic(type,						\

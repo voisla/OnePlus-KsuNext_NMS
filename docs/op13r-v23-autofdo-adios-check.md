@@ -345,3 +345,69 @@ dmesg | grep -i -E 'adios|bore'
 - `v29_ReKernel_OP13r_android14-6.1.zip` 15473, sha256 `4b5c26301e98241dd2494468df0235a2bbe4385626eaf193c3d541131c75621a` (Re-Kernel v11.7-ac08296).
 - Image 38566400, sha256 `1d0553a67ec38f02579bdc5bb5ec5662e9dece82afeafa1801674e933bc9abb4` (v28 `3cf00dbd838a…`). Артефакты CI: AK3 18419412288, ReKernel 18418773066, matrix.json 18419181069, ccache-binary 18418148255. `OP13r_A16.txt`: android14-6.1.157 / A16 / KSUN / 33780 / v2.4.0; `kernel.release`: `6.1.157-android14-11-o-gf068d80bf43b`.
 - **v29 на устройстве не проверялся**; проверенные релизы — v28 (01.01.2027, «работает все») и v26 (31.12.2026); v27 не проверялся; откат на v28/v26/v27/v25/v24.
+
+
+## 12. v30 (01.01.2027): FAIR/PELT, unbound RCU, kernfs stack-buf, F2FS punch/checkpoint, stable 6.1.195–196 — extras 0392–0413
+
+Запрос пользователя: «FAIR (Sultan sched/fair + 16 ms PELT), Small kernfs writes without allocation, unbound RCU workers, ещё оптимизация/фиксы/улучшения/обновление/патчи» + обзор кандидатов из LKML/LKM (01.01.2027). FAIR уже был в 0347 (идентичен WildKernels `common/fair_6.1.patch`) — новый патч не понадобился. Итог: **22 патча (0392–0413)**, всего 403 extras; ветка `v30`, код-коммит `f688b8907620fda20c1e60d454d41c39faba8c8f` (родитель — master `e6472a6`).
+
+### Состав v30
+| # | Патч | Источник | Файлы | Суть |
+|---|---|---|---|---|
+| 0392 | rcu: Make the grace period workers unbound again (android14-6.1) | Sultan Alsawaf `450861b` (WildKernels `common/rcu_unbound_6.1.patch`, порт fatalcoder524) | `kernel/rcu/tree.c` | `rcu_gp_wq`/`rcu_par_gp_wq` с `WQ_UNBOUND`; при `CONFIG_RCU_EXP_KTHREAD=y` активное изменение — только `rcu_gp_wq` |
+| 0393 | kernfs: avoid dynamic memory allocation for small write_iter buffers (android14-6.1) | Sultan Alsawaf `7798189` (WildKernels `common/kernfs_stackbuf_6.1.patch`) | `fs/kernfs/file.c` | буфер 64 байта на стеке для записей < 64 байт, без kmalloc/kfree; `#include <linux/sizes.h>` |
+| 0394 | kernfs: recheck of->released after acquiring the active reference | stable 6.1.195 `0d3a52fe8474` | `fs/kernfs/file.c` (после 0077, 0393) | повторная проверка `of->released` под active-ref (+6 строк); **отличие от upstream:** `bool released:1` и обычная запись сохранены, хунк `include/linux/kernfs.h` и READ_ONCE/WRITE_ONCE не взяты — см. «KMI и 0394» |
+| 0395 | f2fs: don't reserve a block beyond i_size when punching a hole (1/2) | linux-f2fs-devel, Karim Jobeily, 01.01.2027 | `fs/f2fs/file.c` | `punch_fill_zero()` не зовёт `fill_zero()` для блока за `i_size`; 3 вызова в `f2fs_punch_hole()`; адаптация: `((loff_t)bidx << PAGE_SHIFT) >= i_size_read(inode)` |
+| 0396 | f2fs: punch holes that start at or beyond i_size (2/2) | linux-f2fs-devel, Karim Jobeily, 01.01.2027 | `fs/f2fs/file.c` | ранний выход для inline-inode при `offset >= i_size`; из `f2fs_fallocate()` убрана проверка `offset >= inode->i_size`; зависит от 0395 |
+| 0397 | f2fs: write a checkpoint in fsync after a node block is removed | linux-f2fs-devel, Karim Jobeily, 01.01.2027 | `fs/f2fs/checkpoint.c`, `fs/f2fs/f2fs.h` (после 0155), `fs/f2fs/file.c`, `fs/f2fs/node.c`, `include/trace/events/f2fs.h` | метка `TRUNC_NODE_INO` в `truncate_node()`, ветка `CP_TRUNC_NODE` в `need_do_checkpoint()`, trace-строка; roll-forward recovery не воскрешает удалённые блоки узлов |
+| 0398 | arm64: lib: Optimize memcmp | upstream `ca82046a8aac` (Wilco Dijkstra, WildKernels `common/optimise_memcmp.patch`) | `arch/arm64/lib/memcmp.S` | новый `__pi_memcmp`: +~25% на малых/средних, +~50% на больших (64-байтный SIMD-цикл); только ассемблер |
+| 0399 | cpufreq: Skip inactive policies in cpufreq_driver_target() | stable 6.1.195 `5704efd9bf15` / upstream `c5bdb8757372` | `drivers/cpufreq/cpufreq.c` (после 0019) | `-EBUSY` при неактивной политике; адаптация: проверка внутри `down_write()/up_write()` вместо `guard(cpufreq_policy_write)` |
+| 0400 | cgroup/freezer: test the freeze trap bit under siglock | stable 6.1.196 `9b20bc2c6788` | `kernel/cgroup/freezer.c` | проверка freeze-trap бита под siglock |
+| 0401 | fuse: clear the old EOF tail before writeback-cache writes | stable 6.1.195 `b3d204986b4d` | `fs/fuse/file.c` (после 0115) | `truncate_pagecache_range()` в `fuse_write_begin()` при `pos > i_size` |
+| 0402 | tcp: fix division by zero in tcp_cong_avoid_ai() | stable 6.1.196 `5e7d4b886a45` | `net/ipv4/tcp_cong.c` | деление на ноль |
+| 0403 | tcp: fix negative sk_forward_alloc after MSG_ZEROCOPY append | stable 6.1.195 `5dd5222dfddd` | `net/ipv4/tcp.c` (после 0009, 0169) | отрицательный `sk_forward_alloc` |
+| 0404 | tcp: fix shift-out-of-bounds in inet_csk_rto_backoff() | stable 6.1.195 `6cb75869a33d` | `include/net/inet_connection_sock.h` (после 0169) | только тело `static inline` — CRC не меняются |
+| 0405 | mm/khugepaged: don't map folios that are not uptodate in MADV_COLLAPSE | stable 6.1.195 `855e9b78d61c` | `mm/khugepaged.c` | не маппить не-uptodate folio |
+| 0406 | mm/memfd: handle GUP pins more reliably when write sealing | stable 6.1.195 `a61f86411015` | `mm/memfd.c` | корректная работа с GUP-пинами при write-sealing |
+| 0407 | mm/huge_memory: use NOFS when allocating while splitting folios | stable 6.1.196 `7dcb4ef2f8d3` | `mm/huge_memory.c` (после 0098) | `memalloc_nofs_save()`/`restore()` в `split_huge_page_to_list()` |
+| 0408 | mm/page_alloc: apply per-task GFP context in bulk allocator | stable 6.1.195 `f8be45a0988d` | `mm/page_alloc.c` (после 0362, 0382) | `current_gfp_context()` в `__alloc_pages_bulk()` |
+| 0409 | block: fix BLKSECDISCARD zero-length range causing page cache invalidation | stable 6.1.195 `48aa8d2fb30d` | `block/ioctl.c` | нулевой диапазон BLKSECDISCARD |
+| 0410 | blk-mq: reset queue state on scheduler teardown | stable 6.1.195 `d2d05fc86d9a` | `block/blk-mq-sched.c` | сброс состояния очереди при снятии планировщика |
+| 0411 | net: skbuff: uncharge trimmed zerocopy frags on error | stable 6.1.195 `dbf3f0a617f1` | `net/core/skbuff.c` (после 0265) | uncharge обрезанных zerocopy-фрагментов при ошибке |
+| 0412 | cgroup: fix divide error on long fractions in cgroup_parse_float | stable 6.1.195 `e4c1bc3d9800` | `kernel/cgroup/cgroup.c` (после 0220, 0384) | деление на ноль при длинных дробях |
+| 0413 | mm/mmu_gather: flush pending references early before the folio limit | stable 6.1.195 `9e327ee1267a` | `include/asm-generic/tlb.h`, `include/linux/mm.h`, `mm/memory.c` (после 0163, 0168), `mm/mmu_gather.c` | `FOLIO_REF_COUNT_FLUSH_LIMIT` (только макрос) и досрочный flush в `__tlb_remove_page_size()` |
+
+### FAIR и PELT
+- Sultan sched/fair + 16 мс PELT уже включены в v29 патчем `0347-sched-fair-sultan-placement-and-pelt-optimizations-android14.patch` (порт fatalcoder524: 60d154f, bf7443e, 5dca47b, 9fdc36b, 95cae7f — `LOAD_AVG_PERIOD 16`). WildKernels `common/fair_6.1.patch` идентичен 0347 → нового патча в v30 нет.
+
+### Адаптации под вендорские файлы
+- Все 22 патча сгенерированы из реального pre-состояния (`OnePlusOSS/android_kernel_common_oneplus_sm8650` @ `7a7ae28e849b0f9b42b8b6fc26feebe1864bf7ac` + extras < 0392, включая OnePlus `oplus_f2fs` уже в вендоре) и проверены последовательным применением `patch -p1 --forward -F 0` (rc=0, 0 offset, 0 fuzz).
+- 0394 перегенерирован поверх применённого 0393 (тот же `fs/kernfs/file.c`), иначе — offset 1–6 строк.
+- 0394 (ABI-безопасная версия): от upstream-патча остаётся только перепроверка `if (unlikely(of->released)) { kernfs_put_active(of->kn); return NULL; }` после `kernfs_get_active(of->kn)` в `kernfs_get_active_of()`. Хунк `include/linux/kernfs.h` (`bool released:1` → `bool released`) и перевод обращений на `READ_ONCE()`/`WRITE_ONCE()` убраны: на битовое поле они всё равно неприменимы, а смена токенов структуры ломает KMI (ниже).
+- 0399: upstream использует `guard(cpufreq_policy_write)(policy)`; в вендоре `guard()` нет — проверка `if (unlikely(policy_is_inactive(policy)))` внутри `down_write(&policy->rwsem)`, перед возвратом `up_write()` и `return -EBUSY;`.
+- 0395/0396: вендорный `fs/f2fs/file.c` работает в страницах (`PAGE_SHIFT`/`PAGE_SIZE`), upstream — в блоках (`F2FS_BLK_TO_BYTES`/`F2FS_BLKSIZE`). `f2fs_fallocate()` сохраняет OnePlus `f2fs_info()`-лог.
+- 0397: у вендора в enum'ах есть дополнительные `FLUSH_INO` и `CP_DEDUPED` — `TRUNC_NODE_INO` вставлен перед `FLUSH_INO`, `CP_TRUNC_NODE` после `CP_DEDUPED`. Вендорный `set_node_addr()` не перезаписывает `ni->blk_addr`, поэтому проверка `ni.blk_addr != NEW_ADDR` работает; комментарий в `checkpoint.c` обновлён (в вендоре не было `XATTR_DIR_INO`).
+- 0401: в вендорном `fuse_write_begin()` `loff_t fsize;` уже объявлена — вставка после `WARN_ON(!fc->writeback_cache);`.
+- 0407: хунки перегенерированы под вендорский `mm/huge_memory.c`; между проверкой writeback и `out:` нет ранних возвратов — save/restore NOFS корректны.
+
+### Разобрано и не вошло
+- **mm/rmap: batched TLB flush generations** (`227a1db6ad14`) — KMI: меняет `struct mm_struct` (`atomic_t tlb_flush_batched` → две atomic), CRC всех экспортов с `mm_struct`.
+- **arm64 errata** `55213e42a613` (Cortex-A715/A720 AMU core counter) и `bda781f2df9c` (extend AMEVCNTR01) — нет инфраструктуры `ARM64_WORKAROUND_BROKEN_AMU_CONSTCNT`/`ARM64_ERRATUM_3821522` в вендорном `cpu_errata.c`, новые Kconfig-символы.
+- Stable-кандидаты с rc=1 на вендорском дереве: `1c4e7cbb2f99` cpuset, `22ec246df329` tcp fraglist GSO, `4682f00521b8` futex requeue-PI, `64dcb8a664a2` sk_stream_wait_memory, `74e3a3b790f6` mmzone zoneref, `bc39b7590009` MADV_FREE PMD THP, `bef0b3d2c51d` maple_tree.
+- Обзор без применимого патча под 6.1.157: `decay_pcp_high` v3 (нет функции), arm64 stack randomization (6.1: 18 бит, нет `mmap_rnd_bits_max`), khugepaged v2, filemap reverse readahead v3 (код 7.2), FastRPC DMA fix (эпоха 7.3), short-slice v4, zswap large swap-in.
+- WildKernels: `force_tcp_nodelay`, `hide_adb_jdwp_sockets` (SUSFS-хуки), `fake_config`, `unicode_bypass_fix_6.1+`, `schedutil` — отклонены/не в цепочке.
+
+### KMI и 0394: почему убран хунк include/linux/kernfs.h
+- Первая попытка v30 (run `53204782574`, head `9a8970b`) собралась полностью, но KMI-гейт упал: 1300/3582 импортов, 8435/8765 символов, **5430 CRC changed** (изменённые CRC — в том числе среди 2349 импортов вендорских модулей; 2282 modversion-предупреждений; 1333 из 1415 genksyms-TU не попали в кэш и пересчитались заново — с корректными для пропатченных заголовков, но не стоковыми CRC).
+- Причина — не кэш и не modpost, а сам патч: genksyms при экспанде типа рекурсивно обходит `struct kernfs_open_file` по указателям и указателям на функции. До него доходят `struct device` → `struct kobject` → `struct kernfs_node` → `struct kernfs_ops` (колбэки `open/release/read/write/poll/mmap` принимают `struct kernfs_open_file *`), а также `struct clk_hw`, `struct task_struct`, `struct inode` и др. Поэтому смена токенов структуры (удаление `:1`) сдвинула CRC тысяч экспортов, включая `__clk_get_hw` и прочие символы `drivers/clk/clk.c`. Подтверждено по сохранённому кэшу: запись genksyms для `clk.o` (`cf/cf37c6d0…`) содержит `__clk_get_hw 0xe01d2243` (новый, неверный) при стоковом `__clk_get_name 0xc569d8ce`.
+- Остальные 21 патч проверены на genksyms-нейтральность: 0397 меняет константы enum только в f2fs (0 f2fs-символов в списке изменённых), 0404 — только тело `static inline`, 0413 добавляет лишь `#define FOLIO_REF_COUNT_FLUSH_LIMIT` в `mm.h` и комментарии в `tlb.h`. Новый ключ кэша для всех TU, зависящих от `kernfs.h`, вынуждает пересчитать их со стоковым `kernfs.h` → стоковые CRC.
+- Исправленный 0394 меняет только `fs/kernfs/file.c` (+6 строк, один хунк) и не трогает заголовки; урок на будущее: любое изменение полей/типов в заголовках, достижимых из `kobject`/`device`/`kernfs_node`, `task_struct`, `inode`, `mm_struct`, `clk_hw` и т.п., нужно считать KMI-опасным даже без экспортов, принимающих структуру напрямую.
+
+### Сборка и проверки
+- CI: GitHub Actions run `53214318189` (ветка `v30`, head `f688b8907620fda20c1e60d454d41c39faba8c8f`), conclusion **success**; job `build (OP13r, …)` — завершён за 21 мин 59 с (BUILD_TIME: 1150 s).
+- Extra patch guard: self-test 8/8, `403 patches, unique prefixes and subjects`.
+- KMI: `✔ 3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`.
+- Config gate: `self-test 10/10, matches the known-good baseline apart from 1 allowed option(s): CONFIG_VPNHIDE`.
+- BORE: `✅ active at boot · ADIOS: ✅ default`; AutoFDO: профиль проверен — AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (как в v26–v29).
+- sha256: `v30_boot.img` — `84f48239feed17c87d8d94e5bbcf867ea3ff13aa067c565dd11ed82b6b859c8b`; `Image` — `f9f680d0a061fc736ff8c25111d1c92e2df4ba2ce6a718ed2cd381859b40006e` (v29: `1d0553a6…`); AK3 zip — `1d9d3c5b98c89d050967f372dc27efd7319997fc6fcbec7e4b9056ddecc31cb4`; Re-Kernel zip — `bbe17e9da421bcb57c19dbca73445284253db5280885b0ba39324fff9fc65350`.
+- Релиз `op13r-v30` создан с тремя ассетами; **v30 на устройстве ещё не проверен** (откат — проверенный v29, затем v28/v26).
