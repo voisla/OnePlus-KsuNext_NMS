@@ -125,6 +125,8 @@ OnePlus 16 (6.18) testers: see [op16-test-3](https://github.com/Bouteillepleine/
 
 ## Installation
 
+OnePlus made for China, on ColorOS 17? [Check fastboot first](#coloros17-fastboot).
+
 You need an unlocked bootloader, a backup of your stock `boot.img`, and [Kernel Flasher](https://github.com/fatalcoder524/KernelFlasher/releases).
 
 1. From the [latest release](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases/latest), download your kernel ZIP and one `KernelSU_Next_…-release.apk`.
@@ -136,6 +138,26 @@ KernelSU Next mounts modules only through a metamodule. Without one, root works,
 
 > [!NOTE]
 > The spoofed package name changes with each build. Update hiding rules that name it.
+
+<a id="coloros17-fastboot"></a>
+
+<details>
+<summary><b>Chinese phones on ColorOS 17 with unapproved bootloader</b></summary>
+
+ColorOS 17 blocks fastboot on phones made for China, unless OnePlus approved the bootloader unlock. Global, EU or Indian firmware on them doesn't change that. Phones made for other regions are fine.
+
+Affected: OnePlus 11, 12, 13, 13T, Ace 3, Ace 3V, Ace 3 Pro, Ace 5, Ace 5 Pro, Pad Pro, Pad 2 Pro.
+
+Without fastboot, you can't flash your stock `boot.img` back if a kernel doesn't start. Before you flash:
+
+1. **Check:** run `adb reboot bootloader`. If the fastboot screen stays, you're done. If the phone restarts, go on.
+2. **Get the old bootloader:** take `abl.img` from the last ColorOS 16 or OxygenOS 16 of the model shown in Settings. The [guide](https://github.com/yashaswee-exe/AndroidGuides/wiki/Fixing-bootloader-on-ColorOS17) shows how. An `abl` from another model can brick the phone.
+3. **Flash it:** `adb reboot fastboot`, then `fastboot flash abl abl.img`, then `fastboot reboot`.
+4. **Check again** with step 1, then flash the kernel.
+
+You only need `abl`, not `engineering_cdt`. Repeat after each system update. The Chinese Ace 5 Racing and Pad (OPD2407) are blocked too, but this doesn't work on them.
+
+</details>
 
 ### Kernel name for Play Integrity
 
