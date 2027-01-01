@@ -19,7 +19,7 @@ Signed-off-by: Hans Verkuil <hverkuil+cisco@kernel.org>
 Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 
 Backport of upstream stable 6.1.189 commit 4a0a3732c7e3. Adds
-include/media/v4l2-hevc.h (new file, prerequisite of 0375).
+include/media/v4l2-hevc.h (new file, prerequisite of 0374).
 ---
  include/media/v4l2-hevc.h | 41 +++++++++++++++++++++++++++++++++++++++++
  1 file changed, 41 insertions(+)

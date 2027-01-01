@@ -19,7 +19,7 @@ Reviewed-by: Benjamin Gaignard <benjamin.gaignard@collabora.com>
 Signed-off-by: Hans Verkuil <hverkuil+cisco@kernel.org>
 Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 
-Backport of upstream stable 6.1.189 commit 975e01804889. Depends on 0374.
+Backport of upstream stable 6.1.189 commit 975e01804889. Depends on 0373.
 ---
  drivers/media/v4l2-core/v4l2-ctrls-core.c | 12 ++++++++++++
  1 file changed, 12 insertions(+)
