@@ -1,0 +1,58 @@
+From: "Chung-Kai (Michael) Mei" <chungkai@google.com>
+Date: Tue, 27 Oct 2026 09:06:38 +0000
+Subject: [PATCH] FROMLIST: PM: runtime: Allocate pm_wq with WQ_HIGHPRI
+
+Asynchronous runtime PM work (pm_runtime_work()) and genpd power-off
+work (genpd_power_off_work_fn()) run on pm_wq. While such a work item
+executes a ->runtime_suspend() or ->runtime_resume() callback, the
+device's runtime_status is RPM_SUSPENDING or RPM_RESUMING with
+dev->power.lock dropped, and genpd_power_off_work_fn() holds the genpd
+lock.
+
+If another task calls pm_runtime_get_sync() on the device in that
+window, rpm_resume() sleeps on dev->power.wait_queue in
+TASK_UNINTERRUPTIBLE until the work item completes. A wait queue has
+no owner, so the waiter cannot lend its priority to the kworker, and
+its latency is bounded by how quickly the pm_wq worker gets CPU time.
+Because asynchronous runtime PM work is queued onto pm_wq by the PM
+core, individual drivers cannot select a different workqueue.
+
+pm_wq workers run at nice 0 and can be kept off the CPU for a long
+time by higher-weight CFS tasks. On an arm64 Android device whose GPU
+driver uses runtime PM autosuspend, render threads were observed
+blocked in rpm_resume() for 5 to 19 ms while the runtime PM callback
+itself needed less than 60 us of CPU time. For more than 99% of that
+time the pm_wq worker was runnable, preempted by nice -20 tasks.
+
+Allocate pm_wq with WQ_HIGHPRI so that its work items are served by the
+unbound high-priority worker pools (nice -20), like other
+latency-sensitive kernel workqueues such as kblockd. This does not
+change the ordering or concurrency semantics of pm_wq. It only reduces
+the time a runtime PM transition spends waiting for CPU time, and with
+it the latency seen by synchronous runtime PM callers.
+
+Signed-off-by: Chung-Kai (Michael) Mei <chungkai@google.com>
+Signed-off-by: Tashfin Shakeer Rhythm <tashfinshakeerrhythm@gmail.com>
+
+Backport from Klozz/kernel_oneplus_sm8650_oss (Yuki-17.0) commit
+6182c476b654 (FROMLIST: PM: runtime: Allocate pm_wq with WQ_HIGHPRI).
+Adapted to the 6.1.157 kernel/power/main.c: the original tree uses
+pm_start_workqueues(), while 6.1.157 (with extra 0153) has
+pm_start_workqueue() creating pm_wq with WQ_FREEZABLE | WQ_UNBOUND;
+WQ_HIGHPRI is added to those flags. Verified against power/main.c
+after extra 0153.
+---
+ kernel/power/main.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/kernel/power/main.c
++++ b/kernel/power/main.c
+@@ -914,7 +914,7 @@
+ 
+ static int __init pm_start_workqueue(void)
+ {
+-	pm_wq = alloc_workqueue("pm", WQ_FREEZABLE | WQ_UNBOUND, 0);
++	pm_wq = alloc_workqueue("pm", WQ_FREEZABLE | WQ_UNBOUND | WQ_HIGHPRI, 0);
+ 
+ 	return pm_wq ? 0 : -ENOMEM;
+ }

@@ -1,0 +1,66 @@
+From: voisla <voisla@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 12:00:00 +0000
+Subject: [PATCH] sched/bore: Skip needless priority recomputation in update_penalty()
+
+update_penalty() computes the effective BORE priority before updating
+p->rt.bore_ms.penalty and recomputes it afterwards only to decide whether
+reweight_task_by_prio() has to be called. bore_score() (and therefore
+effective_prio_bore()) only looks at the high byte of the penalty, so the
+priority can change only when (penalty >> 8) changes.
+
+Compute the new penalty first, return early if it is unchanged, and call
+reweight_task_by_prio() with effective_prio_bore() only when the high
+byte differs. The resulting penalty and priority are identical to the
+original code; the duplicate effective_prio_bore() call is removed and
+the load weight is left alone when only the low byte changes.
+
+BORE 7.0.6 already uses static keys and lookup tables; this only removes
+the duplicated priority computation in the penalty update path. The
+behaviour of BORE is unchanged.
+
+Signed-off-by: voisla <voisla@users.noreply.github.com>
+
+Self-written micro-optimisation for BORE 7.0.6 (tools/chain bore.patch,
+kernel/sched/bore.c). Semantics are unchanged.
+---
+ kernel/sched/bore.c | 28 +++++++++++++++++++---------
+ 1 file changed, 19 insertions(+), 9 deletions(-)
+
+--- a/kernel/sched/bore.c
++++ b/kernel/sched/bore.c
+@@ -131,16 +131,26 @@
+ }
+ 
+ static void update_penalty(struct task_struct *p) {
+-	u8  prev_prio = effective_prio_bore(p), new_prio;
+-	s32 diff = (s32)p->rt.bore_ms.curr_penalty - (s32)p->rt.bore_ms.prev_penalty;
+-	u16 max_val = p->rt.bore_ms.curr_penalty - (diff & (diff >> 31));
++	u16 curr = p->rt.bore_ms.curr_penalty;
++	u16 prev = p->rt.bore_ms.prev_penalty;
++	s32 diff = (s32)curr - (s32)prev;
++	u16 max_val = curr - (diff & (diff >> 31));
++	u16 old_penalty = p->rt.bore_ms.penalty;
+ 	u32 is_kthread = !!(p->flags & PF_KTHREAD);
+-
+-	p->rt.bore_ms.penalty = max_val & -(s32)(!is_kthread);
+-
+-	new_prio = effective_prio_bore(p);
+-	if (new_prio != prev_prio)
+-		reweight_task_by_prio(p, new_prio);
++	u16 penalty = max_val & -(s32)(!is_kthread);
++
++	if (penalty == old_penalty)
++		return;
++
++	p->rt.bore_ms.penalty = penalty;
++
++	/*
++	 * bore_score() only reads the high byte of the penalty. If it did
++	 * not change, the effective priority is unchanged as well and the
++	 * task's load weight does not have to be recomputed.
++	 */
++	if ((penalty >> 8) != (old_penalty >> 8))
++		reweight_task_by_prio(p, effective_prio_bore(p));
+ }
+ 
+ void update_curr_bore(struct task_struct *p, u64 delta_exec) {

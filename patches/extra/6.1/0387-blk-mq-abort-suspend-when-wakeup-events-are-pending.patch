@@ -1,0 +1,80 @@
+From: Cong Zhang <cong.zhang@oss.qualcomm.com>
+Date: Wed, 3 Dec 2025 11:34:21 +0800
+Subject: [PATCH] blk-mq: Abort suspend when wakeup events are pending
+
+[ Upstream commit c196bf43d706592d8801a7513603765080e495fb ]
+
+During system suspend, wakeup capable IRQs for block device can be
+delayed, which can cause blk_mq_hctx_notify_offline() to hang
+indefinitely while waiting for pending request to complete.
+Skip the request waiting loop and abort suspend when wakeup events are
+pending to prevent the deadlock.
+
+Fixes: bf0beec0607d ("blk-mq: drain I/O when all CPUs in a hctx are offline")
+Signed-off-by: Cong Zhang <cong.zhang@oss.qualcomm.com>
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+
+Backport of upstream stable 6.1.160 commit 7c2c131f2c2f (upstream
+c196bf43d706). Aborts suspend when wakeup events are pending. The
+upstream hunk also adds #include <linux/suspend.h>; with that
+include the genksyms CRCs of all 30 exported symbols of
+block/blk-mq.c change (KMI gate run 53181334809), so the patch is
+adapted: pm_wakeup_pending() is declared locally at the top of
+blk-mq.c and the include is not added; the code change is
+identical. Verified against vendor blk-mq.c after extras 0258 and
+0259.
+---
+ block/blk-mq.c | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -43,6 +43,12 @@
+ #include "blk-mq-sched.h"
+ #include "blk-rq-qos.h"
+ #include "blk-ioprio.h"
++/*
++ * Declared locally instead of including <linux/suspend.h>: pulling that
++ * header into this file changes the genksyms CRCs of every exported
++ * blk-mq symbol.
++ */
++extern bool pm_wakeup_pending(void);
+ #ifdef CONFIG_OPLUS_RESCTRL
+ #include "../drivers/soc/oplus/oplus_resctrl/resctrl.h"
+ #endif
+@@ -3665,6 +3671,7 @@
+ {
+ 	struct blk_mq_hw_ctx *hctx = hlist_entry_safe(node,
+ 			struct blk_mq_hw_ctx, cpuhp_online);
++	int ret = 0;
+ 
+ 	if (!cpumask_test_cpu(cpu, hctx->cpumask) ||
+ 	    !blk_mq_last_cpu_in_hctx(cpu, hctx))
+@@ -3686,12 +3693,24 @@
+ 	 * frozen and there are no requests.
+ 	 */
+ 	if (percpu_ref_tryget(&hctx->queue->q_usage_counter)) {
+-		while (blk_mq_hctx_has_requests(hctx))
++		while (blk_mq_hctx_has_requests(hctx)) {
++			/*
++			 * The wakeup capable IRQ handler of block device is
++			 * not called during suspend. Skip the loop by checking
++			 * pm_wakeup_pending to prevent the deadlock and improve
++			 * suspend latency.
++			 */
++			if (pm_wakeup_pending()) {
++				clear_bit(BLK_MQ_S_INACTIVE, &hctx->state);
++				ret = -EBUSY;
++				break;
++			}
+ 			msleep(5);
++		}
+ 		percpu_ref_put(&hctx->queue->q_usage_counter);
+ 	}
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int blk_mq_hctx_notify_online(unsigned int cpu, struct hlist_node *node)

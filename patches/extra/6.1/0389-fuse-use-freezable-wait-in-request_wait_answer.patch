@@ -1,0 +1,79 @@
+From: Sandeep Dhavale <dhavale@google.com>
+Date: Mon, 10 Aug 2026 15:51:52 -0700
+Subject: [PATCH] ANDROID: fuse: Use freezable wait in request_wait_answer
+
+When system suspend initiates freeze_processes(), userspace tasks are
+signaled to enter the refrigerator. If the FUSE daemon process is frozen
+before a client process issuing a VFS request, the client process enters
+request_wait_answer() and blocks in uninterruptible sleep (state D) on
+wait_event().
+
+Because wait_event() and wait_event_killable() lack TASK_FREEZABLE,
+try_to_freeze_tasks() fails to transition the task to TASK_FROZEN,
+causing system suspend to time out after 1.0s.
+
+Use wait_event_freezable() and TASK_FREEZABLE modifier in
+request_wait_answer() so waiting tasks incorporate TASK_FREEZABLE into
+their sleep state. This allows freeze_task() to transition the process
+state to TASK_FROZEN while sleeping on the waitqueue, resolving the FUSE
+freezer deadlock.
+
+Bug: 540595113
+Bug: 565896457
+Co-developed-by: Tiffany Yang <ynaffit@google.com>
+Signed-off-by: Tiffany Yang <ynaffit@google.com>
+Signed-off-by: Sandeep Dhavale <dhavale@google.com>
+(cherry picked from commit aff1917ea969915365f9595cdffba56f1c7ee9c3)
+[dhavale: ported to android18-7.3; resolved conflicts with the
+ struct fuse_chan rework.]
+Bug: 579164134
+Change-Id: I31368fbf6663b135fe8b9c03acaa797fea780068
+
+Backport from Klozz/kernel_oneplus_sm8650_oss (Yuki-17.0) commit
+01f387a456 (ANDROID: fuse: Use freezable wait in
+request_wait_answer). Uses wait_event_state() and TASK_FREEZABLE, both
+present in 6.1.157. Verified against vendor fs/fuse/dev.c with no
+other extras.
+---
+ fs/fuse/dev.c | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+--- a/fs/fuse/dev.c
++++ b/fs/fuse/dev.c
+@@ -383,7 +383,7 @@ static void request_wait_answer(struct fuse_req *req)
+ 
+ 	if (!fc->no_interrupt) {
+ 		/* Any signal may interrupt this */
+-		err = wait_event_interruptible(req->waitq,
++		err = wait_event_freezable(req->waitq,
+ 					test_bit(FR_FINISHED, &req->flags));
+ 		if (!err)
+ 			return;
+@@ -397,8 +397,9 @@ static void request_wait_answer(struct fuse_req *req)
+ 
+ 	if (!test_bit(FR_FORCE, &req->flags)) {
+ 		/* Only fatal signals may interrupt this */
+-		err = wait_event_killable(req->waitq,
+-					test_bit(FR_FINISHED, &req->flags));
++		err = wait_event_state(req->waitq,
++					test_bit(FR_FINISHED, &req->flags),
++					(TASK_KILLABLE | TASK_FREEZABLE));
+ 		if (!err)
+ 			return;
+ 
+@@ -416,9 +417,13 @@ static void request_wait_answer(struct fuse_req *req)
+ 
+ 	/*
+ 	 * Either request is already in userspace, or it was forced.
+-	 * Wait it out.
++	 * Wait it out using an uninterruptible freezable sleep so system
++	 * suspend does not deadlock if FuseDaemon is already frozen, while
++	 * ignoring non-fatal signals.
+ 	 */
+-	wait_event(req->waitq, test_bit(FR_FINISHED, &req->flags));
++	wait_event_state(req->waitq,
++			 test_bit(FR_FINISHED, &req->flags),
++			 (TASK_UNINTERRUPTIBLE | TASK_FREEZABLE));
+ }
+ 
+ static void __fuse_request_send(struct fuse_req *req)
