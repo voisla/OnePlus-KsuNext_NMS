@@ -1,0 +1,48 @@
+From: fatalcoder524 <11532648+fatalcoder524@users.noreply.github.com>
+Date: Fri, 01 Jan 2027 21:05:00 +0000
+Subject: [PATCH] rcu: Make the grace period workers unbound again (android14-6.1)
+
+Port of Sultan Alsawaf's misc optimization series from
+kerneltoast/android_kernel_google_tensynos to the
+android14-6.1 base:
+- 450861b make rcu_gp/rcu_par_gp workqueues unbound again
+
+GPL-2.0.
+
+Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
+Signed-off-by: fatalcoder524 <11532648+fatalcoder524@users.noreply.github.com>
+
+Backport of Sultan Alsawaf's 450861b (make rcu_gp/rcu_par_gp
+workqueues unbound again), taken from WildKernels kernel_patches
+common/rcu_unbound_6.1.patch (fatalcoder524 android14-6.1 port).
+Allocates rcu_gp_wq and rcu_par_gp_wq with WQ_UNBOUND so grace-period
+work is not pinned to the CPU that queued it. With
+CONFIG_RCU_EXP_KTHREAD=y (as in OP13r.config) rcu_par_gp_wq is not
+built and the expedited workers stay kthreads, so the active change
+is the rcu_gp workqueue. Regenerated against vendor
+kernel/rcu/tree.c; no other extras touch that file.
+---
+ kernel/rcu/tree.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/kernel/rcu/tree.c
++++ b/kernel/rcu/tree.c
+@@ -4557,7 +4557,8 @@
+ 
+ static inline void rcu_alloc_par_gp_wq(void)
+ {
+-	rcu_par_gp_wq = alloc_workqueue("rcu_par_gp", WQ_MEM_RECLAIM, 0);
++	rcu_par_gp_wq = alloc_workqueue("rcu_par_gp",
++					WQ_MEM_RECLAIM | WQ_UNBOUND, 0);
+ 	WARN_ON(!rcu_par_gp_wq);
+ }
+ #endif /* CONFIG_RCU_EXP_KTHREAD */
+@@ -4921,7 +4922,7 @@
+ 	rcutree_online_cpu(cpu);
+ 
+ 	/* Create workqueue for Tree SRCU and for expedited GPs. */
+-	rcu_gp_wq = alloc_workqueue("rcu_gp", WQ_MEM_RECLAIM, 0);
++	rcu_gp_wq = alloc_workqueue("rcu_gp", WQ_MEM_RECLAIM | WQ_UNBOUND, 0);
+ 	WARN_ON(!rcu_gp_wq);
+ 	rcu_alloc_par_gp_wq();
+ 

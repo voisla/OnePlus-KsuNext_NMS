@@ -1,0 +1,70 @@
+From: Fan Wu <fanwu01@zju.edu.cn>
+Date: Fri, 28 Aug 2026 04:03:48 +0000
+Subject: [PATCH] kernfs: recheck of->released after acquiring the active reference
+
+commit 8996b7c8174a28ea4a490833c04b99bb08c3f84f upstream.
+
+kernfs_get_active_of(), added by commit 3c9ba2777d6c ("kernfs: Fix UAF
+in polling when open file is released"), tests @of->released before
+acquiring the active reference on @of->kn. A hide/drain/show cycle can
+run between the two steps: the drain path releases the open file, and
+the reactivation lets kernfs_get_active() succeed again, so a file
+operation can run on an already released open file. On the cgroup
+pressure files, the poll callback dereferences of->priv while forming
+&ctx->psi.trigger and can hit either stale, freed memory or NULL.
+
+Re-check @of->released after the successful acquisition and drop the
+active reference again if it has been set. No lock is needed:
+@of->released is only ever set to true, the drain which sets it
+precedes the reactivation under kernfs_rwsem, and the fully-ordered
+RMW on @kn->active in kernfs_get_active() then orders the read after
+that reactivation.
+
+To allow the lockless reads to use READ_ONCE(), drop the :1 storage
+from @released and store it with WRITE_ONCE() to match.
+
+This issue was found by an in-house static analysis tool.
+
+Fixes: 3c9ba2777d6c ("kernfs: Fix UAF in polling when open file is released")
+Cc: stable@vger.kernel.org
+Suggested-by: Tejun Heo <tj@kernel.org>
+Acked-by: Tejun Heo <tj@kernel.org>
+Signed-off-by: Fan Wu <fanwu01@zju.edu.cn>
+Link: https://patch.msgid.link/20260828040348.1809278-1-fanwu01@zju.edu.cn
+Tested-by: Andrew Morton <akpm@linux-foundation.org>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+
+Backport of upstream stable 6.1.195 commit 0d3a52fe8474 (upstream 8996b7c8174a28ea4a490833c04b99bb08c3f84f).
+Rechecks of->released after kernfs_get_active() so a file drained in
+between is not used. The upstream change also turns the :1 bitfield into
+a plain bool so it can be accessed with READ_ONCE()/WRITE_ONCE(); that
+part is left out here. struct kernfs_open_file is expanded by genksyms
+far beyond the files that use it: struct device -> struct kobject ->
+struct kernfs_node -> struct kernfs_ops -> function pointers taking
+struct kernfs_open_file *, and the same reach comes back through struct
+clk_hw, struct task_struct, struct inode and others. Changing its tokens
+moved 5430/8765 GKI ABI CRCs in CI run 53204782574, so the bitfield and
+the plain store stay as in stock and only the recheck is added. Plain
+reads of @released match the access already used by the vendor file.
+Verified against vendor fs/kernfs/file.c after extra 0077; include/linux/kernfs.h
+is no longer touched.
+---
+ fs/kernfs/file.c | 6 ++++++
+ 1 file changed, 6 insertions(+), 0 deletions(-)
+
+--- a/fs/kernfs/file.c
++++ b/fs/kernfs/file.c
+@@ -81,6 +81,12 @@
+ 
+ 	if (!kernfs_get_active(of->kn))
+ 		return NULL;
++
++	/* @of may have been drained in between: recheck. */
++	if (unlikely(of->released)) {
++		kernfs_put_active(of->kn);
++		return NULL;
++	}
+ 
+ 	return of;
+ }

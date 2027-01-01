@@ -1,0 +1,70 @@
+From: Karim Al Houssam al Jobeily <karimjobeily@gmail.com>
+Date: Fri,  1 Jan 2027 13:41:10 +0200
+Subject: [PATCH 2/2] f2fs: punch holes that start at or beyond i_size
+
+fallocate(FALLOC_FL_KEEP_SIZE) preallocates blocks beyond i_size, and
+punching a hole is a way to give them back.  f2fs_fallocate() returns
+without doing anything when the hole starts at or beyond i_size, so
+the blocks stay allocated:
+
+  # xfs_io -f -c "pwrite -q 0 4096" -c "falloc -k 0 64k" -c fsync /mnt/f
+  # stat -c "%s bytes, %b sectors" /mnt/f
+  4096 bytes, 128 sectors
+  # xfs_io -c "fpunch 4096 61440" -c fsync /mnt/f
+  # stat -c "%s bytes, %b sectors" /mnt/f
+  4096 bytes, 128 sectors
+
+XFS, btrfs and tmpfs free the blocks.  ext4 has the same early return;
+a fix for it [1] and a generic test [2] are under review, and that
+test fails on f2fs for the same reason.
+
+Remove the early return, which commit 14cecc5cd6ed ("f2fs: skip
+punching hole in special condition") added.  The first block of the
+hole can now lie beyond i_size too, and punch_fill_zero() skips it.
+An inode with inline data has no block beyond i_size, so return early
+for it as before, instead of converting it for nothing.
+
+With this, the second stat above shows 8 sectors.
+
+An AI coding assistant (Claude) was used to find this and to write this
+patch and its description.
+
+[1] https://lore.kernel.org/r/20261213152842.56121-3-dingf3ng@gmail.com
+[2] https://lore.kernel.org/r/20261212075112.90119-1-dingf3ng@gmail.com
+
+Fixes: 14cecc5cd6ed ("f2fs: skip punching hole in special condition")
+Signed-off-by: Karim Al Houssam al Jobeily <karimjobeily@gmail.com>
+
+Backport of the linux-f2fs-devel patch by Karim Jobeily (01.01.2027),
+2/2 of the punch-hole series. f2fs_punch_hole() returns early for an
+inline-data inode when the hole starts at or beyond i_size, and
+f2fs_fallocate() no longer skips FALLOC_FL_PUNCH_HOLE for offsets at
+or beyond i_size. The vendor f2fs_fallocate() keeps its OnePlus
+f2fs_info() logging; only the size check is removed. Depends on 0395.
+Verified against vendor fs/f2fs/file.c after 0395.
+---
+ fs/f2fs/file.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -3037,6 +3037,10 @@
+ 	loff_t off_start, off_end;
+ 	int ret;
+ 
++	/* an inode with inline data has no blocks to free beyond i_size */
++	if (offset >= i_size_read(inode) && f2fs_has_inline_data(inode))
++		return 0;
++
+ 	ret = f2fs_convert_inline_inode(inode);
+ 	if (ret)
+ 		return ret;
+@@ -3813,8 +3817,6 @@
+ 
+ 	if (mode & FALLOC_FL_PUNCH_HOLE) {
+ 		int i;
+-		if (offset >= inode->i_size)
+-			goto out;
+ 
+ 		f2fs_info(F2FS_I_SB(inode), "punch ino %lu isize %lld offset %lld len %lld\n",
+ 			inode->i_ino, i_size_read(inode), offset, len);
