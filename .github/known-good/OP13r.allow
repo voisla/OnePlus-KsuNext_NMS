@@ -1,5 +1,5 @@
 # Options that may differ from the known-good OP13r config.
-# One fnmatch pattern per line; KEY=value allows only that value.
+# One fnmatch pattern per line; KEY=value allows only that value (the value may itself be an fnmatch pattern, e.g. KEY=prefix-*).
 # Anything not listed here fails the Config gate step.
 
 # Toolchain identity follows the pinned compiler, not kernel behaviour.
@@ -23,3 +23,9 @@ CONFIG_VPNHIDE
 # "kernel: Checking config_data for CONFIG_IP6_NF_NAT... Found ...=y - modifying
 # to display as 'n'"). The captured v7 device config therefore said n while the
 # v7 kernel was built with y; the baseline now carries the built value y.
+
+# Release tag from the workflow version_tag input is appended to
+# CONFIG_LOCALVERSION (uname branding only, not kernel behaviour). The
+# pattern pins the OP13r base string and allows only a -<tag> suffix inside
+# the quotes (e.g. "...-v32"; the input is validated to [A-Za-z0-9._-]{1,24}).
+CONFIG_LOCALVERSION="-android14-11-o-gf068d80bf43b-*"
