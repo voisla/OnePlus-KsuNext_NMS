@@ -1,0 +1,64 @@
+From: Jiayuan Chen <jiayuan.chen@linux.dev>
+Date: Wed, 25 Nov 2026 20:46:52 +0800
+Subject: [PATCH] tcp: fix spurious RST when SYN_RECV race is lost
+
+[ Upstream commit 7e11cfaed2bd4eb2784b2ac43a9d054db64e9bdb ]
+
+When the last ACK of 3WHS and the first data packet are processed on
+different cpus, both can find the same req. The winner creates the
+child and adds it to the accept queue. If this makes the accept queue
+full, syn_recv_sock() fails for the loser and tcp_check_req() sends a
+RST when tcp_abort_on_overflow is set. Only after that it finds the
+req was stolen, and the packet is fed to the child.
+
+The client gets a RST for a connection the server has accepted, and
+the server application can even read the data.
+
+Drop the req first, and do not send the RST if another cpu already
+took it.
+
+Fixes: 079096f103fa ("tcp/dccp: install syn_recv requests into ehash table")
+Signed-off-by: Jiayuan Chen <jiayuan.chen@linux.dev>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261125124653.289409-1-jiayuan.chen@linux.dev
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+
+[ Adapted for the 6.1.157 OnePlus sm8650 vendor tree: tcp_check_req() still
+  drops the request at the end of embryonic_reset with the old sk argument;
+  move the block to the start of the label and pass req->rsk_listener. ]
+---
+ net/ipv4/tcp_minisocks.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/net/ipv4/tcp_minisocks.c b/net/ipv4/tcp_minisocks.c
+--- a/net/ipv4/tcp_minisocks.c
++++ b/net/ipv4/tcp_minisocks.c
+@@ -812,6 +812,13 @@
+ 	}
+ 
+ embryonic_reset:
++	if (!fastopen) {
++		if (!inet_csk_reqsk_queue_drop(req->rsk_listener, req)) {
++			*req_stolen = true;
++			return NULL;
++		}
++		__NET_INC_STATS(sock_net(sk), LINUX_MIB_EMBRYONICRSTS);
++	}
+ 	if (!(flg & TCP_FLAG_RST)) {
+ 		/* Received a bad SYN pkt - for TFO We try not to reset
+ 		 * the local connection unless it's really necessary to
+@@ -822,13 +829,6 @@
+ 	} else if (fastopen) { /* received a valid RST pkt */
+ 		reqsk_fastopen_remove(sk, req, true);
+ 		tcp_reset(sk, skb);
+-	}
+-	if (!fastopen) {
+-		bool unlinked = inet_csk_reqsk_queue_drop(sk, req);
+-
+-		if (unlinked)
+-			__NET_INC_STATS(sock_net(sk), LINUX_MIB_EMBRYONICRSTS);
+-		*req_stolen = !unlinked;
+ 	}
+ 	return NULL;
+ }

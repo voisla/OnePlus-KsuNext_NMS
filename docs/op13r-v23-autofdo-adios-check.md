@@ -477,3 +477,40 @@ Backport серии Sultan Alsawaf (по WildKernels `common/schedutil_6.1.patch
 - Все восемь направлений проверены 02.01.2027 заново; ни одно не даёт изменения GKI Image в рамках текущего CI — это либо вендорные модули и userspace, либо RFC с отсутствующей в 6.1/вендоре инфраструктурой, либо слишком крупный бэкпорт без A/B.
 - v31 подтверждён на устройстве 02.01.2027 («все работает»): BORE, ADIOS, MGLRU (`enabled-mask 0x0003`), ZRAM (`lz4`), schedutil 0422 и остальные 412 extras в сборке. Откат при проблемах — `op13r-v31`, затем v29, v28, v26.
 - Единственное направление с реальным шансом выигрыша именно в ядре — MGLRU (improving-MGLRU rework + reclaim loop + FG): бэкпорт Kairui Song, 117 коммитов, 29 файлов, 52 конфликта с вендорным деревом. Это отдельный проект: сведение конфликтов, сборка, KMI/config-гейты и проверка загрузки на устройстве.
+
+## 15. Стабильные 6.1.195–197: мелкие фиксы и утечки (02.01.2027)
+
+После подтверждения v31 пользователь попросил продолжать улучшать ядро: мелкие оптимизации, фиксы, утечки памяти, BORE, и поискать помощь в интернете. Просмотрены стабильные выпуски 6.1.195–6.1.197 (последний longterm на 02.01.2027 — 6.1.197 от 30.12.2026): ChangeLog-6.1.195/196/197, отдельные коммиты и инкрементальный патч 6.1.196→197. Каждый кандидат проверен по исходникам вендорного дерева `OnePlusOSS/android_kernel_common_oneplus_sm8650` @ `7a7ae28e` (6.1.157), конфигу `OP13r.config` и на безопасность для KMI (заголовочные структуры, экспортируемые символы, новые Kconfig-символы).
+
+**BORE:** в цепочке уже BORE 7.0.6 (`tools/chain/bore.patch`); публичный стабильный BORE у firelzrd — 6.6.2 (6.19.7, март 2026), то есть наша версия новее. Extra 0391 — локальная микро-оптимизация 7.0.6 (пропуск лишнего пересчёта приоритета в update_penalty). Обновлять нечего.
+
+**Добавлено 9 extras (0423–0431), только .c-файлы, без новых Kconfig и изменений заголовочных структур:**
+
+| # | Коммит stable / upstream | Что исправляет | Проверка на вендоре 6.1.157 |
+|---|---|---|---|
+| 0423 | `e90c7a95980e` / `ee511454c59b` | net: skbuff: limit folio refcount when splicing from sockets — переполнение refcount folio при splice из сокетов (TCP, AF_UNIX, KCM, kTLS): `try_get_page()` и возврат `-EFAULT` вместо `get_page()` | Адаптировано: в вендоре `spd_fill_page()`/`__splice_segment()` несут дополнительный параметр `pipe`, `err` добавлен рядом |
+| 0424 | `64dcb8a664a2` / `430775a30b1f` | net: Leave sk_stream_wait_memory() once the socket is dead — выход из ожидания, если сокет умер (sockmap redirect): иначе `sk_set_bit()` по NULL `sk_wq` и запись в мёртвый сокет | Адаптировано: `sk_wait_event()` вендора возвращает результат условия и не считает disconnects; результат сохранён в `ret`, выход по `ret < 0 || SOCK_DEAD` |
+| 0425 | `c78cb362c767` / `7e11cfaed2bd` | tcp: fix spurious RST when SYN_RECV race is lost — ложный RST при гонке последнего ACK 3WHS и первого пакета данных (`tcp_abort_on_overflow`) | Адаптировано: блок `inet_csk_reqsk_queue_drop()` перенесён из конца `embryonic_reset` в начало метки, аргумент — `req->rsk_listener` |
+| 0426 | `c4631acc0eb7` / `14eed1b19c66` | tun: clear the socket file pointer on release — UAF `struct file` через `sk->sk_socket->file` после `close()` (пакеты xt_owner/nft_meta/nfnetlink) | Ложится как есть (`CONFIG_TUN=y`) |
+| 0427 | `251063a4c155` / `af6737b90668` | net: af_key: fix use-after-free in dump_sp() on policy migrate — UAF в AF_KEY при миграции политики | Ложится как есть (`CONFIG_NET_KEY=y`) |
+| 0428 | `b1d9503c8e87` / `79c818505d4a` | ext4: fix buffer_head leak in ext4_ind_map_blocks() error path — утечка `buffer_head` при ошибке | Ложится как есть (`CONFIG_EXT4_FS=y`) |
+| 0429 | `a0f621f34e8e` / `ba99bb497c06` | selinux: restore the context string on -ESTALE retry — повторный разбор строки контекста, испорченной первым проходом (`string_to_context_struct()` заменяет `:` на NUL) | Ложится как есть (`CONFIG_SECURITY_SELINUX=y`) |
+| 0430 | `1153be57246b` / `5dacbe2d94fa` | uprobes: Add missing read memory barrier in prepare_uprobe() — барьер чтения в double-checked locking вокруг `UPROBE_COPY_INSN` | Ложится как есть (`CONFIG_UPROBES=y`) |
+| 0431 | `add616742339` / `1c0844c6184e` | udmabuf: change folios array from kmalloc to kvmalloc — отказ/падение при большом числе folios | Ложится как есть (`CONFIG_UDMABUF=y`) |
+
+**Отклонено или отложено (с причинами):**
+
+- 6.1.197: `mm/rmap: avoid reusing batched TLB flush generations` (`227a1db6ad14`) — меняет `struct mm_struct` в заголовке (`tlb_flush_batched` → две атомарные переменные), а `genksyms` разворачивает структуры из заголовков: CRC экспортируемых символов изменились бы, KMI-гейт не прошёл бы; `fs/fs-writeback` (пин bdi) исправляет более поздний коммит, которого в вендоре нет; mptcp — `CONFIG_MPTCP` выключен; i2c-virtio — `CONFIG_I2C_VIRTIO` не задан.
+- `c4adae37cee6` (xfrm_state refcount / skb_ext COW) — опирается на промежуточную переработку `skb_ext_put_sp()`/`__skb_ext_del()` в 6.1.196; в вендоре структура старая, 2 из 6 хунков не ложатся без переноса рефакторинга.
+- `b0c7f4a656f4` (mm/huge_memory: flush dirty file PMDs before removing rmap) — опирается на промежуточный коммит, переносящий `page_remove_rmap()` после передачи dirty-бита; в вендоре `zap_huge_pmd()` старее (`flush_needed` вместо `queue_page`), хунк 5 не ложится.
+- `6a7149d29ef9` (tcp CA module refcount) — нужны поля вроде `icsk_ca_initialized`, которых в вендоре нет.
+- `5c0949f81a1e` (f2fs flush NULL deref) — не ложится на сырой вендор, плюс `patches/6.1/oplus_f2fs.patch` меняет `fs/f2fs/segment.c`.
+- `bef0b3d2c51d` (maple_tree RCU) — код `lib/maple_tree.c` в вендоре отличается, хунки не ложатся.
+- `3aa3380d7f87` (dma-pool page leak) — хунк 3 не ложится.
+- `5335e6f94d9a` (bootconfig: free initrd memory) — меняет жизненный цикл initramfs (`init/main.c`), слишком рискованно для стабильности.
+- io_uring (`d313eb2983ab`, `b6d00d0140ac`, `0df98cdd9bec`) — требуют отсутствующей инфраструктуры, `b6d00d0140ac` меняет заголовок `io_uring_types.h`.
+- `5af564b6db8b` (seg6 OOB) — `CONFIG_IPV6_SEG6` не задан; tipc leak — `CONFIG_TIPC=m` (вендорный модуль); hugetlbfs, sched-deadline, phonet — выключены в конфиге; fq_pie — не задан.
+
+**Проверка:** все 9 патчей применяются в тестовом дереве (состояние после 0418–0422 + вендорные файлы 6.1.157) через `patch -p1 -F 0` — нулевой fuzz, только смещения строк; `extra_patch_guard.py --check-dir repo/patches/extra/6.1` — 421 патч, уникальные префиксы и Subject; `--selftest` — 8/8. Новых Kconfig-символов нет, заголовочные файлы и экспортируемые сигнатуры не меняются. Сборка запускается workflow `build-kernel-release.yml`; на устройстве новый билд ещё не проверялся.
+
+**MGLRU-FG:** без изменений — по-прежнему отдельный крупный проект (117 коммитов, 29 файлов, 52 конфликта с вендорным деревом; см. §14). Поиск в сети готовых портов под OnePlus/SM8650 6.1 ничего применимого не дал: у Kairui Song свежая серия v9 (09.12.2026, 19 патчей) — только для mainline, а Android-бэкпорт остаётся неофициальным и только под GKI Pixel 9 Pro (ветка `ryncsn/linux` `kasong/android/android14-6.1-mglru-fg-v4c-20261010`, октябрь 2026).
