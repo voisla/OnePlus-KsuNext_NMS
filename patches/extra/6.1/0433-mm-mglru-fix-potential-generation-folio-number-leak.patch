@@ -1,0 +1,123 @@
+From: Kairui Song <kasong@tencent.com>
+Date: Wed, 2 Sep 2026 05:57:39 -0400
+Subject: [PATCH] mm/mglru: fix potential generation folio number leak
+
+Each generation of MGLRU accounts anon and file folio numbers separately,
+and the page table walker updates each generation's counters in batch
+once the walk is done.  The walker promotes a folio's generation with a
+cmpxchg on folio->flags, and update_batch_size() then reads the live
+flags again to pick the anon/file column to charge.  The walk holds
+neither the lruvec lock nor the folio lock, so the type can flip
+between the cmpxchg and that read: the lazyfree path clears
+PG_swapbacked, and reclaim sets it back on a dirty lazyfree folio.  The
+batched delta pair is then recorded in the wrong type column.  Nothing
+reconciles it afterwards, permanently skewing lrugen->nr_pages and the
+reclaim budgets derived from it.
+
+Fix it by capturing the type from the flags snapshot the cmpxchg
+linearized against: folio_update_gen() returns the type of the state it
+transitioned from, and update_batch_size() accounts with that.
+
+Fixes: bd74fdaea146 ("mm: multi-gen LRU: support page table walks")
+---
+mm/vmscan.c | 29 +++++++++++++++++++----------
+ 1 file changed, 19 insertions(+), 10 deletions(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -4034,7 +4034,12 @@
+  ******************************************************************************/
+ 
+ /* promote pages accessed through page tables */
+-static int folio_update_gen(struct folio *folio, int gen)
++static inline int folio_flags_is_file_lru(const unsigned long *flags)
++{
++	return !test_bit(PG_swapbacked, flags);
++}
++
++static int folio_update_gen(struct folio *folio, int gen, int *type)
+ {
+ 	unsigned long new_flags, old_flags = READ_ONCE(folio->flags);
+ 
+@@ -4053,6 +4058,8 @@
+ 		new_flags |= (gen + 1UL) << LRU_GEN_PGOFF;
+ 	} while (!try_cmpxchg(&folio->flags, &old_flags, new_flags));
+ 
++	*type = folio_flags_is_file_lru(&old_flags);
++
+ 	return ((old_flags & LRU_GEN_MASK) >> LRU_GEN_PGOFF) - 1;
+ }
+ 
+@@ -4087,9 +4094,8 @@
+ }
+ 
+ static void update_batch_size(struct lru_gen_mm_walk *walk, struct folio *folio,
+-			      int old_gen, int new_gen)
+-{
+-	int type = folio_is_file_lru(folio);
++			      int old_gen, int new_gen, int type)
++{
+ 	int zone = folio_zonenum(folio);
+ 	int delta = folio_nr_pages(folio);
+ 
+@@ -4277,6 +4283,7 @@
+ 	struct mem_cgroup *memcg = lruvec_memcg(walk->lruvec);
+ 	struct pglist_data *pgdat = lruvec_pgdat(walk->lruvec);
+ 	int old_gen, new_gen = lru_gen_from_seq(walk->max_seq);
++	int type;
+ 
+ 	VM_WARN_ON_ONCE(pmd_leaf(*pmd));
+ 
+@@ -4319,9 +4326,9 @@
+ 		      !folio_test_swapcache(folio)))
+ 			folio_mark_dirty(folio);
+ 
+-		old_gen = folio_update_gen(folio, new_gen);
++		old_gen = folio_update_gen(folio, new_gen, &type);
+ 		if (old_gen >= 0 && old_gen != new_gen)
+-			update_batch_size(walk, folio, old_gen, new_gen);
++			update_batch_size(walk, folio, old_gen, new_gen, type);
+ 	}
+ 
+ 	if (i < PTRS_PER_PTE && get_next_vma(PMD_MASK, PAGE_SIZE, args, &start, &end))
+@@ -4346,6 +4353,7 @@
+ 	struct mem_cgroup *memcg = lruvec_memcg(walk->lruvec);
+ 	struct pglist_data *pgdat = lruvec_pgdat(walk->lruvec);
+ 	int old_gen, new_gen = lru_gen_from_seq(walk->max_seq);
++	int type;
+ 
+ 	VM_WARN_ON_ONCE(pud_leaf(*pud));
+ 
+@@ -4401,9 +4409,9 @@
+ 		      !folio_test_swapcache(folio)))
+ 			folio_mark_dirty(folio);
+ 
+-		old_gen = folio_update_gen(folio, new_gen);
++		old_gen = folio_update_gen(folio, new_gen, &type);
+ 		if (old_gen >= 0 && old_gen != new_gen)
+-			update_batch_size(walk, folio, old_gen, new_gen);
++			update_batch_size(walk, folio, old_gen, new_gen, type);
+ next:
+ 		i = i > MIN_LRU_BATCH ? 0 : find_next_bit(bitmap, MIN_LRU_BATCH, i) + 1;
+ 	} while (i <= MIN_LRU_BATCH);
+@@ -4934,6 +4942,7 @@
+ 	struct lruvec *lruvec = mem_cgroup_lruvec(memcg, pgdat);
+ 	DEFINE_MAX_SEQ(lruvec);
+ 	int old_gen, new_gen = lru_gen_from_seq(max_seq);
++	int type;
+ 
+ 	lockdep_assert_held(pvmw->ptl);
+ 	VM_WARN_ON_ONCE_FOLIO(folio_test_lru(folio), folio);
+@@ -4991,9 +5000,9 @@
+ 			folio_mark_dirty(folio);
+ 
+ 		if (walk) {
+-			old_gen = folio_update_gen(folio, new_gen);
++			old_gen = folio_update_gen(folio, new_gen, &type);
+ 			if (old_gen >= 0 && old_gen != new_gen)
+-				update_batch_size(walk, folio, old_gen, new_gen);
++				update_batch_size(walk, folio, old_gen, new_gen, type);
+ 
+ 			continue;
+ 		}

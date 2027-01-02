@@ -1,0 +1,180 @@
+From: Kairui Song <ryncsn@gmail.com>
+Date: Thu, 1 Oct 2026 04:20:02 +0800
+Subject: [PATCH] mm/mglru: fix cgroup OOM during MGLRU state switching
+
+When the Multi-Gen LRU (MGLRU) state is toggled dynamically, a race
+condition exists between the state switching and the memory reclaim path.
+This can lead to unexpected cgroup OOM kills, even when plenty of
+reclaimable memory is available.
+
+The issue arises from a "reclaim vacuum" during the transition.
+
+1. When disabling MGLRU, lru_gen_change_state() sets lrugen->enabled to
+   false before the pages are drained from MGLRU lists back to traditional
+   LRU lists.
+2. Concurrent reclaimers in shrink_lruvec() see lrugen->enabled as false
+   and skip the MGLRU path.
+3. However, these pages might not have reached the traditional LRU lists
+   yet, or the changes are not yet visible to all CPUs due to a lack
+   of synchronization.
+4. get_scan_count() subsequently finds traditional LRU lists empty,
+   concludes there is no reclaimable memory, and triggers an OOM kill.
+
+A similar race can occur during enablement, where the reclaimer sees the
+new state but the MGLRU lists haven't been populated via fill_evictable()
+yet.
+
+Introduce a 'switching' state (lru_switch) to bridge the transition.
+When transitioning, the system enters this intermediate state where
+the reclaimer is forced to attempt both MGLRU and traditional reclaim
+paths sequentially. This ensures that folios remain visible to at least
+one reclaim mechanism until the transition is fully materialized across
+all CPUs.
+---
+include/linux/mm_inline.h | 12 ++++++++++++
+mm/rmap.c | 3 ++-
+mm/vmscan.c | 31 ++++++++++++++++++++++---------
+ 3 files changed, 36 insertions(+), 10 deletions(-)
+
+diff --git a/include/linux/mm_inline.h b/include/linux/mm_inline.h
+--- a/include/linux/mm_inline.h
++++ b/include/linux/mm_inline.h
+@@ -104,6 +104,13 @@
+ 
+ #ifdef CONFIG_LRU_GEN
+ 
++static inline bool lru_gen_switching(void)
++{
++	DECLARE_STATIC_KEY_FALSE(lru_switch);
++
++	return static_branch_unlikely(&lru_switch);
++}
++
+ #if defined(CONFIG_LRU_GEN_ENABLED) && !defined(CONFIG_CONT_PTE_HUGEPAGE)
+ static inline bool lru_gen_enabled(void)
+ {
+@@ -296,6 +303,11 @@
+ #else /* !CONFIG_LRU_GEN */
+ 
+ static inline bool lru_gen_enabled(void)
++{
++	return false;
++}
++
++static inline bool lru_gen_switching(void)
+ {
+ 	return false;
+ }
+diff --git a/mm/rmap.c b/mm/rmap.c
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -838,7 +838,8 @@
+ 
+ 		if (pvmw.pte) {
+ 			trace_android_vh_look_around(&pvmw, folio, vma, &referenced);
+-			if (lru_gen_enabled() && pte_young(*pvmw.pte)) {
++			if (lru_gen_enabled() && !lru_gen_switching() &&
++			    pte_young(*pvmw.pte)) {
+ 				lru_gen_look_around(&pvmw);
+ 				referenced++;
+ 			}
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -1772,7 +1772,8 @@
+ 			goto keep_locked;
+ 
+ 		/* folio_update_gen() tried to promote this page? */
+-		if (lru_gen_enabled() && !ignore_references &&
++		if (lru_gen_enabled() && !lru_gen_switching() &&
++		    !ignore_references &&
+ 		    folio_mapped(folio) && folio_test_referenced(folio))
+ 			goto keep_locked;
+ 
+@@ -3111,7 +3112,7 @@
+ 	struct lruvec *target_lruvec;
+ 	bool bypass = false;
+ 
+-	if (lru_gen_enabled())
++	if (lru_gen_enabled() && !lru_gen_switching())
+ 		return;
+ 
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_CONT_PTE_HUGEPAGE_LRU
+@@ -3499,6 +3500,7 @@
+ 
+ #ifdef CONFIG_LRU_GEN
+ 
++DEFINE_STATIC_KEY_FALSE(lru_switch);
+ #if defined(CONFIG_LRU_GEN_ENABLED) && !defined(CONFIG_CONT_PTE_HUGEPAGE)
+ DEFINE_STATIC_KEY_ARRAY_TRUE(lru_gen_caps, NR_LRU_GEN_CAPS);
+ #define get_cap(cap)	static_branch_likely(&lru_gen_caps[cap])
+@@ -6089,6 +6091,8 @@
+ 	if (enabled == lru_gen_enabled())
+ 		goto unlock;
+ 
++	static_branch_enable_cpuslocked(&lru_switch);
++
+ 	if (enabled)
+ 		static_branch_enable_cpuslocked(&lru_gen_caps[LRU_GEN_CORE]);
+ 	else
+@@ -6122,6 +6126,9 @@
+ 
+ 		cond_resched();
+ 	} while ((memcg = mem_cgroup_iter(NULL, memcg, NULL)));
++
++	static_branch_disable_cpuslocked(&lru_switch);
++
+ unlock:
+ 	mutex_unlock(&state_mutex);
+ 	put_online_mems();
+@@ -6687,9 +6694,11 @@
+ 	bool proportional_reclaim;
+ 	struct blk_plug plug;
+ 
+-	if (lru_gen_enabled() && !global_reclaim(sc)) {
++	if ((lru_gen_enabled() || lru_gen_switching()) && !global_reclaim(sc)) {
+ 		lru_gen_shrink_lruvec(lruvec, sc);
+-		return;
++
++		if (!lru_gen_switching())
++			return;
+ 	}
+ 
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_POOL_ASYNC_RECLAIM
+@@ -6988,9 +6997,11 @@
+ 	bool reclaimable = false;
+ 
+ 	trace_android_vh_shrink_node(pgdat, sc->target_mem_cgroup);
+-	if (lru_gen_enabled() && global_reclaim(sc)) {
++	if ((lru_gen_enabled() || lru_gen_switching()) && global_reclaim(sc)) {
+ 		lru_gen_shrink_node(pgdat, sc);
+-		return;
++
++		if (!lru_gen_switching())
++			return;
+ 	}
+ 
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_CONT_PTE_HUGEPAGE_LRU
+@@ -7267,7 +7278,7 @@
+ 	struct lruvec *target_lruvec;
+ 	unsigned long refaults;
+ 
+-	if (lru_gen_enabled())
++	if (lru_gen_enabled() && !lru_gen_switching())
+ 		return;
+ 
+ 	target_lruvec = mem_cgroup_lruvec(target_memcg, pgdat);
+@@ -7855,9 +7866,11 @@
+ 	bool chp_reclaim = !!(sc->gfp_mask & POOL_USER_ALLOC_MASK);
+ #endif
+ 
+-	if (lru_gen_enabled()) {
++	if (lru_gen_enabled() || lru_gen_switching()) {
+ 		lru_gen_age_node(pgdat, sc);
+-		return;
++
++		if (!lru_gen_switching())
++			return;
+ 	}
+ 
+ 	if (!can_age_anon_pages(pgdat, sc))
