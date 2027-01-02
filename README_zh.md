@@ -7,7 +7,7 @@
 > [!WARNING]
 > 自定义内核可能影响硬件密钥认证、Google Wallet、Play Integrity STRONG 或银行应用。解锁 Bootloader 会清除数据。刷入前备份原厂 `boot.img`，并确认可进入 fastboot。
 
-**[下载 OnePlus 13R 最新版本](https://github.com/voisla/OnePlus-KsuNext_NMS/releases/latest)** · [全部版本](https://github.com/voisla/OnePlus-KsuNext_NMS/releases)
+**[下载 OnePlus 13R 最新版本](https://github.com/d1i1l/OnePlus-KsuNext_NMS/releases/latest)** · [全部版本](https://github.com/d1i1l/OnePlus-KsuNext_NMS/releases)
 
 请使用同一 Release 中的 `AK3_OP13r_…zip` 和对应的 `KernelSU_Next_…apk`。
 
@@ -20,13 +20,13 @@
 - AutoFDO、MLGO、ThinLTO/O3（以对应 Release 的构建配置为准）。
 - F2FS、EROFS、UFS、workqueue、定时器及多项上游安全修复。
 
-这些改动不保证提升帧率或续航；实际效果需在同一台设备和相同负载下测试。[完整功能说明和 v1–v30 历史](README.md#version-history)。
+这些改动不保证提升帧率或续航；实际效果需在同一台设备和相同负载下测试。[完整功能说明](docs/features.md)。
 
 ## 版本历史说明
 
-仓库保存了 v10–v12 和 v16–v30 的发布记录。v13 因启动循环问题撤回；v1–v9、v14–v15 在当前仓库中没有归档的 Release 标签或说明，不能可靠地补写其功能。
+仓库目前以已发布的版本为准。v13 因启动循环问题撤回，不应使用。请以每个 Release 的说明和校验值为准，不要假设旧版本仍可用。
 
-v30 尚未有真机验证记录；项目笔记记录 v28 和 v26 已在设备上测试。请先阅读对应 Release 的说明，再决定是否升级。
+项目中记录的设备测试结果可能落后于最新版本。升级前请先确认当前固件版本、构建说明和回退方式。
 
 ## 安装
 
