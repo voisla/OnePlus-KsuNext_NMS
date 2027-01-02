@@ -450,3 +450,47 @@ dmesg | grep -i -E 'adios|bore'
 - Config gate: `self-test 10/10, matches the known-good baseline apart from 1 allowed option(s): CONFIG_VPNHIDE`; BORE: `✅ active at boot · ADIOS: ✅ default`; AutoFDO: профиль проверен — AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (как в v26–v30).
 - sha256: `v31_boot.img` — `3a0b7db1a81443bd0de4d053ea56ec85444de5e9f6a1ea0548254584aa3391e9`; `Image` — `be4f679873f8bbd4f2e716fbf00334cdba1ca2e1371d49dfa2f02054f5b5d6b0`; AK3 zip — `0cb4370b00e49aa59bbaa0bd7ec3ff37d9da4c7886023c9202b901bf9ee1743e`; Re-Kernel zip — `cc9971be5163acf52fe4c390920bbf6942cf611d585de6ac00ed7d9e99b1e4c7`.
 - v31 на устройстве не проверялся на момент публикации; проверенные релизы для отката: v29, v28, v26, v25, v24, v23 (и v30, тоже без проверки на устройстве).
+
+
+## 14. v32 (02.01.2027): откат -mtune=cortex-a720 (бутлуп v31), ThinLTO import-limit 12, HOSTLD=ld.lld, тег версии в uname — без новых патчей
+
+Запрос пользователя: «быстро переделать 31 релиз без -mtune=cortex-a720 с ним бутлупит еще оптимизация фиксы баги проверки и сделай чтоб название версии типо ядра там было типо тире v32 и т.д» (02.01.2027).
+
+**Итог:** v31 (код-коммит `280fc4e`, релиз `op13r-v31`) на устройстве не загрузился. Релиз `op13r-v31` и тег удалены; вместо него выпущен **v32** — ветка `v32`, код-коммит `dc90bfc8a917e121dfda2e21ac1b1d5d27dcb9d8` (родитель — master `24cf485`), только правки `.github/actions/build-kernel/action.yml` и `.github/workflows/build-kernel-release.yml`. Новых патчей ядра относительно v31 нет (411 extras, 0001–0421).
+
+### Изменения v32
+| Что | Было (v31) | Стало (v32) |
+|---|---|---|
+| `-mtune=cortex-a720` | проба + `KCFLAGS_EXTRA` | **убрано полностью** (бутлуп на устройстве) |
+| ThinLTO link tuning | `--lto-O3 -mllvm=-import-instr-limit=25` при `BK_OPT=O3` | `--lto-O3 -mllvm=-import-instr-limit=12` (умеренный лимит: меньше раздувание кода под L1i/L2 A720/A520), только при `OP_BRANCH=nms/sm8650 && BK_OPT=O3 && OP_LTO=thin`, после MLGO-советника в `NMS_LD_MLLVM`, под пробой lld; при O2 линк-тюнинга нет |
+| HOSTLD | `HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper"` (6 вызовов make) | `HOSTLD=ld.lld` — целевые LTO/MLGO-флаги не попадают хост-утилитам (fixdep, dtc, objtool) |
+| Версия в uname | `6.1.157-android14-11-o-gf068d80bf43b` | + суффикс из нового входа `version_tag`: `6.1.157-android14-11-o-gf068d80bf43b-v32` (в v32 тег `v32`; для v33 и далее — `version_tag=v33` при запуске workflow) |
+
+Детали `version_tag`:
+- `.github/workflows/build-kernel-release.yml`: новый вход `workflow_dispatch` `version_tag` (string, default `''`), передаётся в action как `version_tag: ${{ inputs.version_tag }}`.
+- `.github/actions/build-kernel/action.yml`: новый input `version_tag`; в шаге «Customize Kernel Branding» пробрасывается через `env: VERSION_TAG` (без подстановки в shell-текст), проверяется по `^[A-Za-z0-9._-]{1,24}$` и при непустом значении дописывается к `CUSTOM_LOCALVERSION="-<android>-<uname>"` как `-<тег>`; печатается `CUSTOM_LOCALVERSION=<...>`. При пустом значении поведение прежнее.
+- `.config`/gki_defconfig и набор Kconfig-символов не менялись — config-гейт проходит как раньше (только `CONFIG_VPNHIDE`).
+
+### Config-гейт и первая попытка CI
+- Первая попытка (run `53225233880`, ветка `v32`, коммит `5245082`): компиляция и линковка прошли (BUILD_TIME 884 с, Image 39MiB, в логе `🧠 ThinLTO link tuning enabled: --lto-O3 -mllvm=-import-instr-limit=12`, `🧠 MLGO regalloc advisor enabled (link time, LTO=thin)`, `CUSTOM_LOCALVERSION=-android14-11-o-gf068d80bf43b-v32`, ни одной строки про `-mtune`), но job упал на шаге Config gate: `UNLISTED CONFIG_LOCALVERSION: "-android14-11-o-gf068d80bf43b" -> "-android14-11-o-gf068d80bf43b-v32"` (гейт сравнивал значения в allow-файле только точно). Параллельная `v32-o2` (run `53225215520`) упала так же; шаги KMI, сборки zip и загрузки артефактов были пропущены.
+- Исправление — коммит `dc90bfc8a917e121dfda2e21ac1b1d5d27dcb9d8` (на него переведены и `v32`, и `v32-o2`):
+  - `.github/scripts/config_gate.py`: значение в строке `KEY=pattern` allow-файла сравнивается через `fnmatch.fnmatchcase(new, want)` (точное значение без масок работает как раньше); в selftest добавлены кейсы `glob value ok` и `glob value mismatch` → 12/12.
+  - `.github/known-good/OP13r.allow`: `CONFIG_LOCALVERSION="-android14-11-o-gf068d80bf43b-*"` — разрешён только суффикс `-<тег>` внутри кавычек к базовой строке OP13r (тег валидируется `^[A-Za-z0-9._-]{1,24}$`); любое другое значение гейт по-прежнему отклоняет (проверено на эталоне OP13r.config: `-v32` и `-v32-o2` → rc 0, `"-something-else"` → rc 3).
+- Перезапуск на `dc90bfc8a917e121dfda2e21ac1b1d5d27dcb9d8`: run `53227631355` (v32, O3) и run `53227611759` (v32-o2, O2).
+- Результат перезапуска: оба run — **success**. v32: job 01:10:53–01:18:18 UTC (7 мин 25 с), BUILD_TIME 311 с (ccache от первой попытки), Image 39MiB, `Linux version 6.1.157-android14-11-o-gf068d80bf43b-v32`, `vermagic: 6.1.157-android14-11-o-gf068d80bf43b-v32 SMP preempt mod_unload modversions aarch64`; v32-o2: job 01:10:43–01:17:38 UTC (6 мин 55 с), BUILD_TIME 265 с, Image 37MiB, `Linux version 6.1.157-android14-11-o-gf068d80bf43b-v32-o2`. Config gate: selftest 12/12, `matches the known-good baseline apart from 2 allowed option(s): CONFIG_LOCALVERSION, CONFIG_VPNHIDE`; KMI: 3582/3582, 8435/8765, 0 CRC changed; ошибок/предупреждений линкера и modpost в логах нет. Артефакты v32 опубликованы в релизе `op13r-v32`, артефакты v32-o2 — только в run `53227611759`.
+
+### Запасная сборка v32-o2 и план бисекции
+- Параллельно (ветка `v32-o2` от того же коммита, run `53227611759`) собрана `optimize_level=O2` + `version_tag=v32-o2`: те же патчи, но без `--lto-O3`/`-import-instr-limit=12` (при O2 линк-тюнинг не включается). Артефакты не публиковались в релиз.
+- Если v32 грузится — v32-o2 не нужна. Если v32 не грузится, а v32-o2 грузится — причина в линк-тюнинге O3. Если не грузятся обе — причина не в тюнинге сборки, а в патчах v30/v31 (0392–0413 или 0414–0421) либо в O3/AutoFDO/MLGO, и нужна бисекция от проверенного v29.
+- Внимание: v30 на устройстве так и не проверялся, поэтому «v31 = v30 + 8 патчей + тюнинг» содержит три потенциальных источника бутлупа; v32 снимает только тюнинговый.
+
+### Проверки v32 (CI run `53227631355`, job `build (OP13r, …)` — завершён за 7 мин 25 с (01:10:53–01:18:18 UTC; BUILD_TIME: 311 с — компиляция с ccache, первая попытка компиляции 884 с))
+- Extra patch guard: self-test 8/8, `411 patches, unique prefixes and subjects`.
+- KMI: `✅ 3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`; Config gate: `self-test 12/12, matches the known-good baseline apart from 2 allowed option(s): CONFIG_LOCALVERSION, CONFIG_VPNHIDE`; BORE: `✅ active at boot` · ADIOS: `✅ default`; AutoFDO: AutoFDO profile verified: AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (6.12 symbols on a 6.1 tree).
+- Тюнинг сборки (лог CI): 🧠 ThinLTO link tuning enabled: --lto-O3 -mllvm=-import-instr-limit=12 (включён при O3+thin; MLGO остался включён: 🧠 MLGO regalloc advisor enabled (link time, LTO=thin)); строк с -mtune в логе нет; HOSTLD — обычный ld.lld.
+- sha256: `v32_boot.img` — `b90491b645b3c885f50018460d28d39fba2c34a8ffa56c9e1f362d9105028e1e`; `Image` — `98661524e581d470024db3673705f03222f38981a95351c52419517d6bc25b64`; AK3 zip — `42a1b03bb14aac38909bd84fcd5d8bcedb87bd8587b469d299dbb51d08fb0092`; Re-Kernel zip — `5814be9d9d2d05add0fb213e8ca169876b9f260930258cb32145b398bf4fa69f`.
+
+### Урок v31
+- `-mtune=cortex-a720` (clang 19.1.2 ZyC, arm64, KCFLAGS для всего ядра) на OnePlus 13R привёл к бутлупу; в v32 флаг не используется и в комментарии action.yml помечен как запрещённый.
+- `HOSTLD` через `ld-wrapper` раздавал целевые `-mllvm`-флаги и хост-линковке; в v32 хост-линкер — обычный `ld.lld`.
+- ThinLTO-тюнинг остаётся экспериментальным и проверяется только на устройстве.
