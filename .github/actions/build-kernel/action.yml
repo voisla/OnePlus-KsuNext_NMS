@@ -2956,6 +2956,31 @@ runs:
           rm -f "$MLGO_PROBE" "$MLGO_ERR"
         fi
 
+        # OnePlus 13R tuning (nms/sm8650: 1x Cortex-X4 + 5x Cortex-A720 + 2x
+        # Cortex-A520). -mtune=cortex-a720 lets the compiler schedule for the
+        # cores most tasks run on. Under ThinLTO the 6.1 top Makefile only passes
+        # -mllvm -import-instr-limit=5 and lld stays at its default -O2, so ask
+        # for --lto-O3 and a wider cross-module import limit of 25 at link time.
+        # The flags are appended after the MLGO advisor in NMS_LD_MLLVM so that
+        # stays enabled. Both are probed: a toolchain that rejects them builds
+        # the branch generic instead of failing.
+        if [ "$OP_BRANCH" = "nms/sm8650" ] && [ "$BK_OPT" = "O3" ]; then
+          if echo 'int f(int a){return a*3;}' | clang -O3 -mtune=cortex-a720 --target=aarch64-linux-gnu -c -x c - -o /dev/null >/dev/null 2>&1; then
+            KCFLAGS_EXTRA="-mtune=cortex-a720 ${KCFLAGS_EXTRA}"
+            echo "🧠 -mtune=cortex-a720 enabled for $OP_BRANCH"
+          else
+            echo "::warning::$CLANG_VERSION does not accept -mtune=cortex-a720; building $OP_BRANCH generic"
+          fi
+          if [ "$OP_LTO" = "thin" ]; then
+            if printf '%s\n' 'int f(int a){return a*3;}' | clang --target=aarch64-linux-gnu -O3 -flto=thin -fuse-ld=lld -nostdlib -shared -x c - -o /dev/null -Wl,--lto-O3,-mllvm=-import-instr-limit=25 >/dev/null 2>&1; then
+              export NMS_LD_MLLVM="${NMS_LD_MLLVM:-} --lto-O3 -mllvm=-import-instr-limit=25"
+              echo "🧠 ThinLTO link tuning enabled: --lto-O3 -mllvm=-import-instr-limit=25"
+            else
+              echo "::warning::lld declined ThinLTO link tuning (--lto-O3 / -import-instr-limit=25); using the Makefile defaults"
+            fi
+          fi
+        fi
+
         AFDO_ON=false
         AFDO_PROFILE=""
         AFDO_ARGS=()
