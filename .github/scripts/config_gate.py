@@ -73,8 +73,8 @@ def selftest() -> int:
         ("allowed exact value ok", base_text.replace("CONFIG_A=y", "CONFIG_A=m"), "CONFIG_A=m\n", 0, "allowed"),
         ("allowed exact value mismatch", base_text.replace("CONFIG_A=y", "CONFIG_A=o"), "CONFIG_A=m\n", 3, "CONFIG_A"),
         ("glob pattern", base_text.replace("clang version 19", "clang version 21"), "CONFIG_CC_*\n", 0, "allowed"),
-        ("glob value ok", base_text.replace("CONFIG_B=42", "CONFIG_B=42-v32"), "CONFIG_B=42-*\n", 0, "allowed"),
-        ("glob value mismatch", base_text.replace("CONFIG_B=42", "CONFIG_B=7-v32"), "CONFIG_B=42-*\n", 3, "CONFIG_B"),
+        ("glob value ok", base_text.replace("CONFIG_B=42", "CONFIG_B=42-tag"), "CONFIG_B=42-*\n", 0, "allowed"),
+        ("glob value mismatch", base_text.replace("CONFIG_B=42", "CONFIG_B=7-tag"), "CONFIG_B=42-*\n", 3, "CONFIG_B"),
         ("empty built", "", "", 2, "cannot read"),
     ]
     failed = 0

@@ -22,7 +22,7 @@ inputs:
     type: string
     default: ''
   version_tag:
-    description: 'Release tag appended to the kernel release string (e.g. v32 -> 6.1.157-...-v32 in uname -r). Letters, digits, dot, underscore, hyphen; max 24; empty = no suffix.'
+    description: 'Release tag appended to the kernel release string (e.g. vN -> 6.1.157-...-vN in uname -r). Letters, digits, dot, underscore, hyphen; max 24; empty = no suffix.'
     required: false
     type: string
     default: ''
@@ -2206,7 +2206,7 @@ runs:
         cd "$COMMON_KERNEL_FOLDER"
         mkdir -p out
         CUSTOM_LOCALVERSION="-${ANDROID_VER}-${OP_UNAME}"
-        # Release tag (e.g. -v32) so uname -r shows which release a kernel is.
+        # Release tag (e.g. -vN) so uname -r shows which release a kernel is.
         if [ -n "${VERSION_TAG:-}" ]; then
           [[ "$VERSION_TAG" =~ ^[A-Za-z0-9._-]{1,24}$ ]] || { echo "::error::bad version_tag '$VERSION_TAG' (letters, digits, . _ - only, max 24)"; exit 1; }
           CUSTOM_LOCALVERSION="${CUSTOM_LOCALVERSION}-${VERSION_TAG}"
@@ -2883,7 +2883,7 @@ runs:
         ccache -s | head -n 20
         echo "============================================"
         
-        make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD=ld.lld O="$OUT" gki_defconfig
+        make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" gki_defconfig
         
         LOCAL_LOCALVERSION="${CUSTOM_LOCALVERSION:-}"
         if [ -n "${LOCAL_LOCALVERSION:-}" ]; then
@@ -2967,24 +2967,6 @@ runs:
             fi
           fi
           rm -f "$MLGO_PROBE" "$MLGO_ERR"
-        fi
-
-        # OnePlus 13R ThinLTO link tuning (nms/sm8650) at O3. The 6.1 top Makefile
-        # only passes -mllvm -import-instr-limit=5 and lld stays at its default -O2,
-        # so ask for --lto-O3 with a moderate cross-module import limit of 12 (the
-        # v31 limit of 25 bloated hot code for the A720/A520 I-caches). Appended
-        # after the MLGO advisor in NMS_LD_MLLVM so MLGO stays enabled. Probed: an
-        # lld that rejects the flags builds with the Makefile defaults.
-        # -mtune=cortex-a720 (v31) bootlooped the OnePlus 13R and is not used.
-        # HOSTLD is plain ld.lld, so host tools (fixdep, dtc, objtool) never get
-        # these target-only flags.
-        if [ "$OP_BRANCH" = "nms/sm8650" ] && [ "$BK_OPT" = "O3" ] && [ "$OP_LTO" = "thin" ]; then
-          if printf '%s\n' 'int f(int a){return a*3;}' | clang --target=aarch64-linux-gnu -O3 -flto=thin -fuse-ld=lld -nostdlib -shared -x c - -o /dev/null -Wl,--lto-O3,-mllvm=-import-instr-limit=12 >/dev/null 2>&1; then
-            export NMS_LD_MLLVM="${NMS_LD_MLLVM:-} --lto-O3 -mllvm=-import-instr-limit=12"
-            echo "🧠 ThinLTO link tuning enabled: --lto-O3 -mllvm=-import-instr-limit=12"
-          else
-            echo "::warning::lld declined ThinLTO link tuning (--lto-O3 / -import-instr-limit=12); using the Makefile defaults"
-          fi
         fi
 
         AFDO_ON=false
@@ -3071,7 +3053,7 @@ runs:
           scripts/config --file "$OUT/.config" -d "$sym" 2>/dev/null || true
         done
 
-        make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD=ld.lld O="$OUT" olddefconfig
+        make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" olddefconfig
 
         # AFTER olddefconfig, not before. drivers/nfc/oplus_nfc calls get_project()
         # and get_Operator_Version(), which live in the vendor modules tree and build
@@ -3160,7 +3142,7 @@ runs:
         
         if [ ! -d "$CCACHE_DIR" ] || [ -z "$(find "$CCACHE_DIR" -type f 2>/dev/null | head -n1)" ]; then
           echo "🔥 Priming cache with header preprocessing..."
-          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD=ld.lld -C "$COMMON_KERNEL_FOLDER" O="$OUT" headers_install prepare 2>&1 | head -n 20 || true
+          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -C "$COMMON_KERNEL_FOLDER" O="$OUT" headers_install prepare 2>&1 | head -n 20 || true
           echo ""
         fi
         
@@ -3170,8 +3152,8 @@ runs:
         set -o pipefail
         
         if [ "$BK_DEBUG" == "true" ]; then
-          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD=ld.lld -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" "${AFDO_ARGS[@]}" Image modules 2>&1 | tee build.log
-          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD=ld.lld -j"$(nproc --all)" O="$COMMON_KERNEL_FOLDER/out" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" INSTALL_MOD_PATH="$COMMON_KERNEL_FOLDER/out/install" "${AFDO_ARGS[@]}" modules_install 2>&1 | tee install.log
+          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" "${AFDO_ARGS[@]}" Image modules 2>&1 | tee build.log
+          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$COMMON_KERNEL_FOLDER/out" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" INSTALL_MOD_PATH="$COMMON_KERNEL_FOLDER/out/install" "${AFDO_ARGS[@]}" modules_install 2>&1 | tee install.log
           
           cp build.log "$DEBUG_ARTIFACTS_FOLDER/build.log"
           cp install.log "$DEBUG_ARTIFACTS_FOLDER/install.log"
@@ -3185,7 +3167,7 @@ runs:
           TARGETS=(Image)
           # inte.ko is an external module: it needs the modules stage (Module.symvers, module.lds)
           if [ "$KERNEL_VER" == "6.12" ]; then TARGETS+=(modules); fi
-          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD=ld.lld -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" "${AFDO_ARGS[@]}" "${TARGETS[@]}" 2>&1 | tee build.log
+          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" "${AFDO_ARGS[@]}" "${TARGETS[@]}" 2>&1 | tee build.log
         fi
         
         REAL_CONFIG="$OUT/.config"
