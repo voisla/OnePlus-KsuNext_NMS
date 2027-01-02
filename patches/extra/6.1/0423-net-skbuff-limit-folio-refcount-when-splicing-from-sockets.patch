@@ -73,15 +73,15 @@ diff --git a/net/core/skbuff.c b/net/core/skbuff.c
  	spd->pages[spd->nr_pages] = page;
  	spd->partial[spd->nr_pages].len = *len;
  	spd->partial[spd->nr_pages].offset = offset;
-@@ -2685,7 +2689,7 @@
- 			     unsigned int plen, unsigned int *off,
+@@ -2686,7 +2690,7 @@
  			     unsigned int *len,
  			     struct splice_pipe_desc *spd, bool linear,
--			     struct sock *sk,
-+			     struct sock *sk, int *err,
- 			     struct pipe_inode_info *pipe)
+ 			     struct sock *sk,
+-			     struct pipe_inode_info *pipe)
++			     struct pipe_inode_info *pipe, int *err)
  {
  	if (!*len)
+ 		return true;
 @@ -2706,7 +2710,7 @@
  		unsigned int flen = min(*len, plen);
  
