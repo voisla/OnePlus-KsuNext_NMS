@@ -70,6 +70,11 @@ on:
         description: 'Custom kernel build timestamp for uname -a, applied to EVERY device (e.g. "Fri Dec 5 02:05:55 UTC 2025"). Leave empty to use each model''s own stock timestamp from its config (ktimestamp), falling back to the current time.'
         type: string
         default: ''
+      version_tag:
+        description: 'Release tag appended to the kernel release string (e.g. v32 -> uname -r ends with -v32). Letters, digits, dot, underscore, hyphen; max 24; leave empty for none.'
+        required: false
+        type: string
+        default: ''
       mirror_toolchains:
         description: 'Force toolchain sync before build — REQUIRED on the first run to populate the toolchain cache (auto-on for releases; ~99% of later test runs do not need it)'
         required: false
@@ -790,6 +795,7 @@ jobs:
           enable_mlgo: ${{ inputs.enable_mlgo }}
           enable_afdo: ${{ inputs.enable_afdo }}
           build_timestamp: ${{ inputs.build_timestamp }}
+          version_tag: ${{ inputs.version_tag }}
           enable_adios: ${{ inputs.enable_adios }}
           rekernel_module: ${{ inputs.rekernel_module }}
           enable_bore: ${{ inputs.enable_bore }}
