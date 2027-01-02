@@ -71,7 +71,7 @@ on:
         type: string
         default: ''
       version_tag:
-        description: 'Release tag appended to the kernel release string (e.g. v32 -> uname -r ends with -v32). Letters, digits, dot, underscore, hyphen; max 24; leave empty for none.'
+        description: 'Release tag appended to the kernel release string (e.g. vN -> uname -r ends with -vN). Letters, digits, dot, underscore, hyphen; max 24; leave empty for none.'
         required: false
         type: string
         default: ''

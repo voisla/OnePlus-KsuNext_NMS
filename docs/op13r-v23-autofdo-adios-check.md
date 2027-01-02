@@ -413,84 +413,41 @@ dmesg | grep -i -E 'adios|bore'
 - Релиз `op13r-v30` создан с тремя ассетами; **v30 на устройстве ещё не проверен** (откат — проверенный v29, затем v28/v26).
 
 
-## 13. v31 (02.01.2027): сетевые фиксы stable 6.1.197 (tcp_metrics SipHash, ICMPv4→IPv6 сокеты, UDP reuseport, MPTCP, TCP CA reset, TUN, macvlan/macsec), тюнинг сборки ThinLTO `--lto-O3` + `-mtune=cortex-a720` — extras 0414–0421
+## 13. v31 (02.01.2027): флаги сборки как в v30 (без -mtune и ThinLTO-тюнинга, HOSTLD через ld-wrapper), тег версии в uname, патч 0422 schedutil Sultan — 412 extras
 
-Запрос пользователя: «rust more fixes new code optimizations better battery compile optimize» (02.01.2027). Итог: **8 новых патчей (0414–0421)**, всего 411 extras; ветка `v31`, код-коммит `280fc4eafe9e9b6729347e7aac42b72f2f46e351` (родитель — master `2d38e88`), плюс правка `.github/actions/build-kernel/action.yml` (тюнинг сборки OP13r).
+Запрос пользователя (02.01.2027): выпустить **v31** на флагах сборки **v30**, убрать лишний тюнинг сборки, добавить тег версии в `uname -r` и очистить релизы/Actions/документацию от промежуточных сборок.
 
-Про «батарею» и «новые оптимизации кода»: все WildKernels-патчи из шага «Apply Optimisation Patches» (`repo/configs/OP13r.json`: `"opt": true`) уже применяются в каждой сборке v24–v30 — это `optimized_mem_operations`, `mem_opt_prefetch`, `reduce_cache_pressure`, `minimise_wakeup_time`, `int_sqrt`, `reduce_gc_thread_sleep_time`, `add_timeout_wakelocks_globally`, `f2fs_reduce_congestion`, `f2fs_enlarge_min_fsync_blocks`, `reduce_freeze_timeout`, `clear_page_16bytes_align`, `add/re_write_limitation_scaling_min_freq`, `adjust_cpu_scan_order`, `avoid_extra_s2idle_wake_attempts`, `disable_cache_hot_buddy`, `increase_ext4_default_commit_age`, `increase_sk_mem_packets`, `reduce_pci_pme_wakeups`, `silence_irq_cpu_logspam`, `silence_system_logspam`, `use_unlikely_wrap_cpufreq`. Повторно в extra их не добавляли. FAIR/PELT уже в 0347, kernfs stackbuf — в 0393. Новые «оптимизации кода» в v31 — только компиляторно-линкёрные (ниже).
+**Итог:** ветка `v31` от master `a5285b7` (merge PR #1 — `0422-cpufreq-schedutil-sultan-optimizations-android14-6.1.patch`), код-коммит `74e62974347a03b7d8349a8d9dc3b1cc1d915b5a`, релиз **`op13r-v31`**. Новый патч ядра относительно v30 один — **0422** (schedutil Sultan); всего **412 extras** (0001–0422).
 
-### Состав v31 (8 патчей, все из ChangeLog stable 6.1.197)
-| # | Патч | Источник | Файлы | Суть |
-|---|---|---|---|---|
-| 0414 | tcp_metrics: use SipHash to fix remote infoleak of client addresses | stable 6.1.197 `2d638850f74e` / upstream `49e60a8b6101` | `net/ipv4/tcp_metrics.c` | корзина `tcp_metrics` хэшируется SipHash вместо XOR-свёртки адреса; закрывает удалённую утечку адресов клиентов через подбор коллизий и RTO |
-| 0415 | ipv4: ignore ICMP errors for IPv6 sockets that never send IPv4 | stable 6.1.197 `363329ee9936` / upstream `10d1066aa67c` | `net/ipv4/route.c`, `net/ipv4/tcp_ipv4.c`, `net/ipv4/udp.c`, `net/mptcp/protocol.h`, `net/mptcp/subflow.c` | `tcp_v4_err()`/`udp_err()` больше не обрабатывают ICMPv4-ошибку на IPv6-сокете с заглушкой `LOOPBACK4_IPV6` (127.0.0.6): KASAN slab-out-of-bounds в `ip6_xmit` (rt6_info как rtable) и обрыв IPv6 handshake; атака удалённая. В `protocol.h` только `WRITE_ONCE` в inline-теле |
-| 0416 | udp: only quit inuse scan early on identical SO_REUSEPORT sockets | stable 6.1.197 `d7f433ce85f4` / upstream `d77700039d09` | `net/ipv4/udp.c` (после 0415) | ранний выход из `udp_lib_lport_inuse*()` при первом SO_REUSEPORT-сокете позволял обойти эксклюзивный листенер другого UID и перехватывать UDP |
-| 0417 | mptcp: close a subflow reset for a bad mapping | stable 6.1.197 `6f9ea58caa9f` | `net/mptcp/subflow.c` (после 0415) | при фатальной ошибке маппинга — reset сабфлоу и `subflow_sched_work_if_closed()` |
-| 0418 | tcp: reset congestion-control state when the route selects a new CA | stable 6.1.197 `db022d5dbccb` / upstream `3935b9d12fdc` | `net/ipv4/tcp_output.c` | `tcp_ca_dst_init()` освобождает старый CA через `tcp_cleanup_congestion_control()` и обнуляет `icsk_ca_priv` перед установкой нового; иначе при CDG — free указателя, который CDG не выделял. Адаптировано под вендорный 6.1.157 (прямое присваивание `icsk_ca_ops`, флаг до него) |
-| 0419 | tun: reject iterators that are not user backed in NAPI frags mode | stable 6.1.197 `5d8ccd5f391b` / upstream `892a4baa8285` | `drivers/net/tun.c` | `tun_napi_alloc_frags()` отклоняет `ITER_BVEC` (io_uring fixed-buffer) с `-EINVAL`; иначе сумма размеров фрагментов ≠ `skb->data_len` и возможна утечка памяти ядра |
-| 0420 | macvlan: drop the conntrack entry of source-mode clones to fix a double free | stable 6.1.197 `cfb0601de981` / upstream `3b06e1686f15` | `drivers/net/macvlan.c` | `nf_reset_ct(nskb)` на клоне в `macvlan_forward_source_one()` — нет гонки krealloc/double-free неподтверждённой conntrack-записи при RPS |
-| 0421 | macsec: drop the conntrack entry of delivered clones to fix a double free | stable 6.1.197 `f9b537291e88` / upstream `81da8512a8c6` | `drivers/net/macsec.c` | `nf_reset_ct(nskb)` на трёх путях доставки клонов в `handle_not_macsec()` |
+### Флаги сборки v31 (= флаги v30)
+| Что | Значение в v31 |
+|---|---|
+| `-mtune` | не задаётся (в `KCFLAGS_EXTRA` и пробах отсутствует) |
+| ThinLTO link tuning | нет: `NMS_LD_MLLVM` содержит только MLGO `-mllvm=-regalloc-enable-advisor=release`; `--lto-O3` и `-import-instr-limit` не передаются (действуют значения Makefile ядра) |
+| MLGO | `🧠 MLGO regalloc advisor enabled (link time, LTO=thin)` |
+| `HOSTLD` | `"$COMMON_KERNEL_FOLDER/ld-wrapper"` во всех 6 вызовах `make` (gki_defconfig, olddefconfig, headers_install prepare, Image modules, modules_install, TARGETS) — как в v30 |
+| O3 / ThinLTO / AutoFDO | O3, LTO=thin, профиль AOSP android16-6.12 GKI (sha256 `a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa`) |
+| Тег версии | вход `version_tag=v31` → `CUSTOM_LOCALVERSION=-android14-11-o-gf068d80bf43b-v31`; `uname -r` = `6.1.157-android14-11-o-gf068d80bf43b-v31` |
+| `export LD=ld.lld HOSTLD=ld.lld AR=llvm-ar NM=llvm-nm` | без изменений (как в v30; в вызовах `make` выше HOSTLD перекрывается на ld-wrapper) |
 
-### Тюнинг сборки OP13r (`action.yml`, после блока MLGO)
-- `-mtune=cortex-a720` в `KCFLAGS_EXTRA` при `OP_BRANCH=nms/sm8650` и `BK_OPT=O3` (проба `clang -O3 -mtune=cortex-a720 --target=aarch64-linux-gnu`). SM8650: 1× Cortex-X4 + 5× Cortex-A720 + 2× Cortex-A520.
-- При `OP_LTO=thin`: проба `clang -flto=thin -fuse-ld=lld -Wl,--lto-O3,-mllvm=-import-instr-limit=25`; при успехе к `NMS_LD_MLLVM` дописываются `--lto-O3 -mllvm=-import-instr-limit=25`. `ld-wrapper` подставляет `${NMS_LD_MLLVM:-}` последними аргументами `ld.lld`, поэтому: (1) MLGO `-mllvm=-regalloc-enable-advisor=release` сохраняется (он в той же переменной раньше), (2) наш `-import-instr-limit=25` перекрывает `-mllvm -import-instr-limit=5` из top Makefile 6.1.157 (`KBUILD_LDFLAGS`), (3) `--lto-O3` поднимает уровень оптимизации lld по умолчанию (`-O2`) для ThinLTO. Идея из ветки `v13` (`0550df4`), которая так и не была влита в master.
-- Пробы при отказе тулчейна печатают `::warning::` и сборка идёт без флага. `.config` не меняется; ccache-ключ прежний, но ccache в direct mode хэширует аргументы компилятора, так что объекты с `-mtune` не переиспользуют старые.
-- В логе v31-сборки: `🧠 -mtune=cortex-a720 enabled for nms/sm8650` и `🧠 ThinLTO link tuning enabled: --lto-O3 -mllvm=-import-instr-limit=25` (MLGO остался включён: `🧠 MLGO regalloc advisor enabled (link time, LTO=thin)`).
+### Изменения относительно v30
+- `.github/actions/build-kernel/action.yml`: блок «OnePlus 13R ThinLTO link tuning» удалён; `HOSTLD=ld.lld` → `HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper"` в 6 вызовах `make`; примеры в описании `version_tag` и комментарии — с нейтральным `vN`.
+- `.github/workflows/build-kernel-release.yml`: пример в описании `version_tag` — `vN`.
+- `.github/scripts/config_gate.py`: в selftest примеры значений заменены на нейтральные `42-tag`/`7-tag` (логика fnmatch-значений сохранена, selftest 12/12).
+- `.github/known-good/OP13r.allow`: пример в комментарии — `...-vN`; маска `CONFIG_LOCALVERSION="-android14-11-o-gf068d80bf43b-*"` сохранена.
+- `docs/op13r-v23-autofdo-adios-check.md`: удалены устаревшие разделы 13–14, добавлен этот раздел.
+- Новый патч: `patches/extra/6.1/0422-cpufreq-schedutil-sultan-optimizations-android14-6.1.patch` (PR #1, коммит `18d283b`).
 
-### Что разобрано и не вошло
-- Дубли наших extra-патчей (из ChangeLog 6.1.197): `62f02e1052ef` = 0079, `7794ef69ea7b` = 0101, `e9d8b76e0ea8` = 0102, `2844bc7ee300` = 0117, `94305598d5a2` = 0118, `7514842751aa` = 0137 (dry-run на слепке даёт «Reversed/previously applied» — в CI `--forward` завершил бы шаг с ошибкой, поэтому исключены).
-- Не легли на базу 6.1.157: `121e106c72bd` writeback pin bdi (в вендорном `fs/fs-writeback.c` старая `inode_switch_wbs_work_fn()` без per-sb счётчика и `process_inode_switch_wbs`), `61db06eeb406` mptcp reset on abort after fallback (нет `msk->fastclosing` / `ae155060247b`), `ff6b3bb6b0d5` mptcp rtx timer (предпосылка «Avoid scheduling the rtx timer if no data has been pushed» отсутствует — в вендорном `__mptcp_push_pending()` таймер взводится безусловно).
-- Исключены ранее: `227a1db6ad14` (mm_struct), `21b19a5ac2ce` (revert i2c-virtio), bump 6.1.197.
-- WildKernels `common/` (27 файлов) повторно просмотрены: всё ценное либо уже в opt-шаге, либо в 0347/0393/0177–0180; `fair_6.1.patch` = 0347 и `file_struct_8bytes_align` — в opt-шаге, `force_tcp_nodelay`/`hide_adb_jdwp_sockets`/`fake_config`/`gki_ptrace`/`sultan_ksu_hooks`/`IPv6_NAT_FIX` отклонены.
+### Патч 0422 (schedutil Sultan)
+Backport серии Sultan Alsawaf (по WildKernels `common/schedutil_6.1.patch` `1c55b68`), адаптирован под OnePlus-реализацию (сохранены `limits_changed`, обработка DL/`need_freq_update`, применён после 0048, helper 64-bit rate-limit не тронут): правка частоты до коммита обновления, обход rate-limit на повышение при `arch_scale_freq_invariant()`, нижняя ступень в пределах 20% от цели, снятие idle-only ограничения на снижение, rate limit по умолчанию 2000 мкс, affinity worker'а schedutil для политик с DVFS с любого CPU. `kernel/sched/cpufreq_schedutil.c`: +31/−62.
 
-### KMI и проверки
-- Все 8 патчей меняют только тела функций в `.c` (и inline-тело с `WRITE_ONCE` в `net/mptcp/protocol.h` без изменения полей/типов/#define). genksyms-риска нет: `✔ 3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`.
-- Extra patch guard: self-test 8/8, `411 patches, unique prefixes and subjects`. Патчи сгенерированы против слепка «вендор + extras 0001–0413» (307 файлов + 9 сырых файлов `tcp_metrics.c`, `fs-writeback.c`, `udp.c`, `tun.c`, `mptcp/*`, `macvlan.c`, `macsec.c`, скачанных с ветки `oneplus/sm8650_b_16.0.0_oneplus_13r`); последовательное применение `patch -p1 -F 0` на слепке — 8/8 rc=0. `diff --git`/`index`-строки убраны, LF.
-- CI: GitHub Actions run `53220878182` (ветка `v31`, head `280fc4eafe9e9b6729347e7aac42b72f2f46e351`), conclusion **success**; job `build (OP13r, …)` — завершён за 20 мин 05 с (BUILD_TIME: 1038 s).
-- Config gate: `self-test 10/10, matches the known-good baseline apart from 1 allowed option(s): CONFIG_VPNHIDE`; BORE: `✅ active at boot · ADIOS: ✅ default`; AutoFDO: профиль проверен — AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (как в v26–v30).
-- sha256: `v31_boot.img` — `3a0b7db1a81443bd0de4d053ea56ec85444de5e9f6a1ea0548254584aa3391e9`; `Image` — `be4f679873f8bbd4f2e716fbf00334cdba1ca2e1371d49dfa2f02054f5b5d6b0`; AK3 zip — `0cb4370b00e49aa59bbaa0bd7ec3ff37d9da4c7886023c9202b901bf9ee1743e`; Re-Kernel zip — `cc9971be5163acf52fe4c390920bbf6942cf611d585de6ac00ed7d9e99b1e4c7`.
-- v31 на устройстве не проверялся на момент публикации; проверенные релизы для отката: v29, v28, v26, v25, v24, v23 (и v30, тоже без проверки на устройстве).
-
-
-## 14. v32 (02.01.2027): откат -mtune=cortex-a720 (бутлуп v31), ThinLTO import-limit 12, HOSTLD=ld.lld, тег версии в uname — без новых патчей
-
-Запрос пользователя: «быстро переделать 31 релиз без -mtune=cortex-a720 с ним бутлупит еще оптимизация фиксы баги проверки и сделай чтоб название версии типо ядра там было типо тире v32 и т.д» (02.01.2027).
-
-**Итог:** v31 (код-коммит `280fc4e`, релиз `op13r-v31`) на устройстве не загрузился. Релиз `op13r-v31` и тег удалены; вместо него выпущен **v32** — ветка `v32`, код-коммит `dc90bfc8a917e121dfda2e21ac1b1d5d27dcb9d8` (родитель — master `24cf485`), только правки `.github/actions/build-kernel/action.yml` и `.github/workflows/build-kernel-release.yml`. Новых патчей ядра относительно v31 нет (411 extras, 0001–0421).
-
-### Изменения v32
-| Что | Было (v31) | Стало (v32) |
-|---|---|---|
-| `-mtune=cortex-a720` | проба + `KCFLAGS_EXTRA` | **убрано полностью** (бутлуп на устройстве) |
-| ThinLTO link tuning | `--lto-O3 -mllvm=-import-instr-limit=25` при `BK_OPT=O3` | `--lto-O3 -mllvm=-import-instr-limit=12` (умеренный лимит: меньше раздувание кода под L1i/L2 A720/A520), только при `OP_BRANCH=nms/sm8650 && BK_OPT=O3 && OP_LTO=thin`, после MLGO-советника в `NMS_LD_MLLVM`, под пробой lld; при O2 линк-тюнинга нет |
-| HOSTLD | `HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper"` (6 вызовов make) | `HOSTLD=ld.lld` — целевые LTO/MLGO-флаги не попадают хост-утилитам (fixdep, dtc, objtool) |
-| Версия в uname | `6.1.157-android14-11-o-gf068d80bf43b` | + суффикс из нового входа `version_tag`: `6.1.157-android14-11-o-gf068d80bf43b-v32` (в v32 тег `v32`; для v33 и далее — `version_tag=v33` при запуске workflow) |
-
-Детали `version_tag`:
-- `.github/workflows/build-kernel-release.yml`: новый вход `workflow_dispatch` `version_tag` (string, default `''`), передаётся в action как `version_tag: ${{ inputs.version_tag }}`.
-- `.github/actions/build-kernel/action.yml`: новый input `version_tag`; в шаге «Customize Kernel Branding» пробрасывается через `env: VERSION_TAG` (без подстановки в shell-текст), проверяется по `^[A-Za-z0-9._-]{1,24}$` и при непустом значении дописывается к `CUSTOM_LOCALVERSION="-<android>-<uname>"` как `-<тег>`; печатается `CUSTOM_LOCALVERSION=<...>`. При пустом значении поведение прежнее.
-- `.config`/gki_defconfig и набор Kconfig-символов не менялись — config-гейт проходит как раньше (только `CONFIG_VPNHIDE`).
-
-### Config-гейт и первая попытка CI
-- Первая попытка (run `53225233880`, ветка `v32`, коммит `5245082`): компиляция и линковка прошли (BUILD_TIME 884 с, Image 39MiB, в логе `🧠 ThinLTO link tuning enabled: --lto-O3 -mllvm=-import-instr-limit=12`, `🧠 MLGO regalloc advisor enabled (link time, LTO=thin)`, `CUSTOM_LOCALVERSION=-android14-11-o-gf068d80bf43b-v32`, ни одной строки про `-mtune`), но job упал на шаге Config gate: `UNLISTED CONFIG_LOCALVERSION: "-android14-11-o-gf068d80bf43b" -> "-android14-11-o-gf068d80bf43b-v32"` (гейт сравнивал значения в allow-файле только точно). Параллельная `v32-o2` (run `53225215520`) упала так же; шаги KMI, сборки zip и загрузки артефактов были пропущены.
-- Исправление — коммит `dc90bfc8a917e121dfda2e21ac1b1d5d27dcb9d8` (на него переведены и `v32`, и `v32-o2`):
-  - `.github/scripts/config_gate.py`: значение в строке `KEY=pattern` allow-файла сравнивается через `fnmatch.fnmatchcase(new, want)` (точное значение без масок работает как раньше); в selftest добавлены кейсы `glob value ok` и `glob value mismatch` → 12/12.
-  - `.github/known-good/OP13r.allow`: `CONFIG_LOCALVERSION="-android14-11-o-gf068d80bf43b-*"` — разрешён только суффикс `-<тег>` внутри кавычек к базовой строке OP13r (тег валидируется `^[A-Za-z0-9._-]{1,24}$`); любое другое значение гейт по-прежнему отклоняет (проверено на эталоне OP13r.config: `-v32` и `-v32-o2` → rc 0, `"-something-else"` → rc 3).
-- Перезапуск на `dc90bfc8a917e121dfda2e21ac1b1d5d27dcb9d8`: run `53227631355` (v32, O3) и run `53227611759` (v32-o2, O2).
-- Результат перезапуска: оба run — **success**. v32: job 01:10:53–01:18:18 UTC (7 мин 25 с), BUILD_TIME 311 с (ccache от первой попытки), Image 39MiB, `Linux version 6.1.157-android14-11-o-gf068d80bf43b-v32`, `vermagic: 6.1.157-android14-11-o-gf068d80bf43b-v32 SMP preempt mod_unload modversions aarch64`; v32-o2: job 01:10:43–01:17:38 UTC (6 мин 55 с), BUILD_TIME 265 с, Image 37MiB, `Linux version 6.1.157-android14-11-o-gf068d80bf43b-v32-o2`. Config gate: selftest 12/12, `matches the known-good baseline apart from 2 allowed option(s): CONFIG_LOCALVERSION, CONFIG_VPNHIDE`; KMI: 3582/3582, 8435/8765, 0 CRC changed; ошибок/предупреждений линкера и modpost в логах нет. Артефакты v32 опубликованы в релизе `op13r-v32`, артефакты v32-o2 — только в run `53227611759`.
-
-### Запасная сборка v32-o2 и план бисекции
-- Параллельно (ветка `v32-o2` от того же коммита, run `53227611759`) собрана `optimize_level=O2` + `version_tag=v32-o2`: те же патчи, но без `--lto-O3`/`-import-instr-limit=12` (при O2 линк-тюнинг не включается). Артефакты не публиковались в релиз.
-- Если v32 грузится — v32-o2 не нужна. Если v32 не грузится, а v32-o2 грузится — причина в линк-тюнинге O3. Если не грузятся обе — причина не в тюнинге сборки, а в патчах v30/v31 (0392–0413 или 0414–0421) либо в O3/AutoFDO/MLGO, и нужна бисекция от проверенного v29.
-- Внимание: v30 на устройстве так и не проверялся, поэтому «v31 = v30 + 8 патчей + тюнинг» содержит три потенциальных источника бутлупа; v32 снимает только тюнинговый.
-
-### Проверки v32 (CI run `53227631355`, job `build (OP13r, …)` — завершён за 7 мин 25 с (01:10:53–01:18:18 UTC; BUILD_TIME: 311 с — компиляция с ccache, первая попытка компиляции 884 с))
-- Extra patch guard: self-test 8/8, `411 patches, unique prefixes and subjects`.
-- KMI: `✅ 3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`; Config gate: `self-test 12/12, matches the known-good baseline apart from 2 allowed option(s): CONFIG_LOCALVERSION, CONFIG_VPNHIDE`; BORE: `✅ active at boot` · ADIOS: `✅ default`; AutoFDO: AutoFDO profile verified: AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (6.12 symbols on a 6.1 tree).
-- Тюнинг сборки (лог CI): 🧠 ThinLTO link tuning enabled: --lto-O3 -mllvm=-import-instr-limit=12 (включён при O3+thin; MLGO остался включён: 🧠 MLGO regalloc advisor enabled (link time, LTO=thin)); строк с -mtune в логе нет; HOSTLD — обычный ld.lld.
-- sha256: `v32_boot.img` — `b90491b645b3c885f50018460d28d39fba2c34a8ffa56c9e1f362d9105028e1e`; `Image` — `98661524e581d470024db3673705f03222f38981a95351c52419517d6bc25b64`; AK3 zip — `42a1b03bb14aac38909bd84fcd5d8bcedb87bd8587b469d299dbb51d08fb0092`; Re-Kernel zip — `5814be9d9d2d05add0fb213e8ca169876b9f260930258cb32145b398bf4fa69f`.
-
-### Урок v31
-- `-mtune=cortex-a720` (clang 19.1.2 ZyC, arm64, KCFLAGS для всего ядра) на OnePlus 13R привёл к бутлупу; в v32 флаг не используется и в комментарии action.yml помечен как запрещённый.
-- `HOSTLD` через `ld-wrapper` раздавал целевые `-mllvm`-флаги и хост-линковке; в v32 хост-линкер — обычный `ld.lld`.
-- ThinLTO-тюнинг остаётся экспериментальным и проверяется только на устройстве.
+### CI и проверки
+- Run `53230922562` (ветка `v31`, head `74e62974347a03b7d8349a8d9dc3b1cc1d915b5a`): conclusion **success**; job — завершён за 9 мин 8 с (01:41:26–01:50:34 UTC); BUILD_TIME 386 с (компиляция с ccache); Image 37MiB.
+- Extra patch guard: self-test 8/8, 412 patches, unique prefixes and subjects; 2 дубля уже обработаны CVE-шагом (0416 пропущен — применён 0937-CVE-2026-146253.patch).
+- KMI: `✅ 3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`.
+- Config gate: `self-test 12/12, matches the known-good baseline apart from 2 allowed option(s): CONFIG_LOCALVERSION, CONFIG_VPNHIDE`.
+- AutoFDO: AutoFDO profile verified: AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (6.12 symbols on a 6.1 tree).
+- Тюнинг в логе: 🧠 MLGO regalloc advisor enabled (link time, LTO=thin); строк ThinLTO link tuning (--lto-O3 / -import-instr-limit), -mtune, ошибок и предупреждений линкера/modpost в логе нет.
+- BORE `✅ active at boot`, ADIOS `✅ default`.
+- Артефакты: `v31_boot.img` sha256 `cdea1fe075a641e729d20de2629723f3b79a44a06b5d540a76b19ae7f618fc0b`; `Image` `b1b5680fd96a16e922b4cad89e3acde8ea5e4a7471147f69da188d21d6f3efc6`; AK3 `AK3_OP13r_android14-6.1.157_KSUN_33812_NMS_1.36.19.zip` `a57db080fb36b7a655768f4310b7b2946dd9ee1f230b3c39d0e53b90c87539ef`; Re-Kernel `ReKernel_OP13r_android14-6.1.zip` `c6044e2eeb120e5f4ec8bdaf13d7983747c013bcedbb5e96f9e2997bbb3fb273`; KernelSU Next `33812`.
+- **На устройстве v31 ещё не проверен**; откат — проверенный v29 (`op13r-v29`), затем v28, v26, v25, v24, v23.

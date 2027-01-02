@@ -27,5 +27,5 @@ CONFIG_VPNHIDE
 # Release tag from the workflow version_tag input is appended to
 # CONFIG_LOCALVERSION (uname branding only, not kernel behaviour). The
 # pattern pins the OP13r base string and allows only a -<tag> suffix inside
-# the quotes (e.g. "...-v32"; the input is validated to [A-Za-z0-9._-]{1,24}).
+# the quotes (e.g. "...-vN"; the input is validated to [A-Za-z0-9._-]{1,24}).
 CONFIG_LOCALVERSION="-android14-11-o-gf068d80bf43b-*"
