@@ -1,0 +1,42 @@
+From: Zhaoyang Huang <zhaoyang.huang@unisoc.com>
+Date: Thu, 12 Feb 2026 11:21:11 +0800
+Subject: [PATCH] mm: vmscan: remove '!root_reclaim' checking in should_abort_scan()
+
+[ Upstream commit 19999e479c2a38672789e66b4830f43c645ca1f2 ]
+
+Android systems usually use the memory.reclaim interface to implement
+user space memory management, which expects that the requested reclaim
+target and the actually reclaimed amount of memory are not diverging by
+too much.  With the current MGLRU implementation there is, however, no
+bail out when the reclaim target is reached for non-global reclaim, and
+this can lead to excessive reclaim that scales with the reclaim
+hierarchy size: nr_reclaimed=394 for nr_to_reclaim=32 is easy to see
+under a common 1-N cgroup hierarchy.  On a phone that overshoot evicts
+folios that belong to cached apps, which are then faulted back in later,
+costing both battery and app launch time.
+
+The !global_reclaim(sc) check was kept for reclaim fairness, which was
+necessary before commit b82b530740b9 ("mm: vmscan: restore incremental
+cgroup iteration") because fairness depended on attempting proportional
+reclaim from every memcg under the target memcg.  After that commit
+there is no longer a need to visit every memcg to ensure fairness.  Let
+try_to_shrink_lruvec() bail out once the number of reclaimed pages
+reaches the target.
+---
+mm/vmscan.c | 4 ----
+ 1 file changed, 0 insertions(+), 4 deletions(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -5671,10 +5671,6 @@
+ 
+ static unsigned long get_nr_to_reclaim(struct scan_control *sc)
+ {
+-	/* don't abort memcg reclaim to ensure fairness */
+-	if (!global_reclaim(sc))
+-		return -1;
+-
+ 	return max(sc->nr_to_reclaim, compact_gap(sc->order));
+ }
+ 

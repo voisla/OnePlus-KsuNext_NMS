@@ -1,0 +1,33 @@
+From: Jiayuan Chen <jiayuan.chen@shopee.com>
+Date: Thu, 2 Jul 2026 20:02:29 +0800
+Subject: [PATCH] memcg: bail out proactive reclaim when memcg is dying
+
+[ Upstream commit 757dd8193f6cc7197854d1af1a723aef2026b510 ]
+
+Proactive reclaim via memory.reclaim can run for a long time - swap I/O
+or thrashing again dominating the latency - and delays cgroup removal in
+the same way.
+
+Mitigate this by stopping the reclaim once the memcg is dying.
+
+Android 6.1 adaptation (from Kairui Song's 6.1 backport): 6.1 has no
+user_proactive_reclaim(); the memcg_is_dying() bail-out is applied to
+GKI's memory_reclaim() loop, where memcg is always non-NULL.
+---
+mm/memcontrol.c | 4 ++++
+ 1 file changed, 4 insertions(+), 0 deletions(-)
+
+diff --git a/mm/memcontrol.c b/mm/memcontrol.c
+--- a/mm/memcontrol.c
++++ b/mm/memcontrol.c
+@@ -6952,6 +6952,10 @@
+ 		if (signal_pending(current))
+ 			return -ERESTARTSYS;
+ 
++		/* cgroup_rmdir() waits for us with cgroup_mutex held. */
++		if (memcg->css.flags & CSS_DYING)
++			return -EAGAIN;
++
+ 		/*
+ 		 * This is the final attempt, drain percpu lru caches in the
+ 		 * hope of introducing more evictable pages for

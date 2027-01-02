@@ -1,0 +1,59 @@
+From: Kairui Song <ryncsn@gmail.com>
+Date: Mon, 7 Sep 2026 17:30:03 +0800
+Subject: [PATCH] mm/mglru: preserve inactive placement when enabling MGLRU
+
+[ Upstream commit d8620598ee610df8d460d0c38a69df6e58b57136 ]
+
+Match lru_gen_add_folio()'s ordering (list_add_tail vs list_add) when
+filling evictable lists, and borrow reclaiming=true to place inactive
+folios in the older generations, avoiding cold/hot inversion at enable
+time.
+
+lru_gen_add_folio() uses list_add_tail() when reclaiming is true and
+list_add() otherwise.  fill_evictable() always took the folio from the
+head of the list and re-added it with reclaiming=false, so switching
+MGLRU on reversed the LRU order of anon and MADV_FREE file folios and
+inactive folios landed in the youngest generation.  That mixes cold and
+hot folios right after the switch, costing refaults (battery and app
+launch time) until aging sorts them out again.
+
+Fixes: 354ed5974429 ("mm: multi-gen LRU: kill switch")
+---
+mm/vmscan.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -6085,7 +6085,17 @@
+ 
+ 		while (!list_empty(head)) {
+ 			bool success;
+-			struct folio *folio = lru_to_folio(head);
++			struct folio *folio;
++
++			/*
++			 * lru_gen_add_folio() uses list_add_tail() rather
++			 * than list_add() when reclaiming is true.  Match
++			 * its ordering to avoid cold/hot inversion.
++			 */
++			if (active)
++				folio = lru_to_folio(head);
++			else
++				folio = list_first_entry(head, struct folio, lru);
+ 
+ 			VM_WARN_ON_ONCE_FOLIO(folio_test_unevictable(folio), folio);
+ 			VM_WARN_ON_ONCE_FOLIO(folio_test_active(folio) != active, folio);
+@@ -6093,7 +6103,11 @@
+ 			VM_WARN_ON_ONCE_FOLIO(folio_lru_gen(folio) != -1, folio);
+ 
+ 			lruvec_del_folio(lruvec, folio);
+-			success = lru_gen_add_folio(lruvec, folio, false);
++			/*
++			 * Borrow reclaiming=true to place inactive folios in
++			 * the older gens.
++			 */
++			success = lru_gen_add_folio(lruvec, folio, !active);
+ 			VM_WARN_ON_ONCE(!success);
+ 
+ 			if (!--remaining)

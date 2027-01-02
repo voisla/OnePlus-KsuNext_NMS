@@ -1,0 +1,148 @@
+From: Ridong Chen <chenridong@xiaomi.com>
+Date: Thu, 1 Oct 2026 04:21:00 +0800
+Subject: [PATCH] mm/mglru: fix ineffective memory protection for non-kswapd reclaim
+
+[ Upstream commit 1d7a33cf5b7bc24b4f05c9f297c2f62d77c73e39 ]
+
+For MGLRU, memory.min/low is not honored during global proactive reclaim
+(writing to the root memory.reclaim) and global direct reclaim, because
+these paths shrink memcgs using stale protection values (emin/elow).
+
+The traditional LRU path is not affected because shrink_node() calls
+mem_cgroup_calculate_protection() for each memcg it visits during a
+top-down tree walk.  Commit 30d77b7eef01 ("mm/mglru: fix ineffective
+protection calculation") moved the protection computation into
+lru_gen_age_node(), which only runs for kswapd.  Non-kswapd global
+reclaim reaches shrink_one() through lru_gen_shrink_node() ->
+shrink_many() without any protection computation, so emin/elow are
+whatever a previous kswapd run left behind - or zero if kswapd never ran
+on this node.  Relying on a prior kswapd pass is not correct either: a
+memcg's emin/elow are derived from its ancestors' memory.min/low
+settings and from children_min_usage, both of which change over time,
+so emin/elow go stale even after kswapd has run and must be recomputed
+at the point of reclaim.
+
+Introduce mem_cgroup_calculate_protection_path() which computes
+emin/elow along the root-to-target path only, limiting the cost to
+O(depth) per memcg - typically 3-5 levels.  Call it from shrink_one()
+for the non-kswapd path so that each memcg about to be shrunk has
+correct protection values.
+
+Android 6.1 adaptation (from Kairui Song's 6.1 backport, ryncsn/linux
+284722281): the declaration is guarded by CONFIG_MEMCG && CONFIG_LRU_GEN;
+mem_cgroup_below_min() stays in the 6.1 one-argument form; 6.1 has no
+cgroup_css()/page_counter_calculate_protection(), so the helper collects
+the ancestor path and calls the existing single-level
+mem_cgroup_calculate_protection() top-down; kswapd keeps the existing
+direct call in shrink_one().
+
+Fixes: e4dde56cd208 ("mm: multi-gen LRU: per-node lru_gen_folio lists")
+---
+include/linux/memcontrol.h | 15 +++++++++++++++
+mm/memcontrol.c | 39 +++++++++++++++++++++++++++++++++++++++
+mm/vmscan.c | 12 +++++++++++-
+ 3 files changed, 65 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/memcontrol.h b/include/linux/memcontrol.h
+--- a/include/linux/memcontrol.h
++++ b/include/linux/memcontrol.h
+@@ -1305,6 +1305,11 @@
+ {
+ }
+ 
++static inline void mem_cgroup_calculate_protection_path(struct mem_cgroup *root,
++							struct mem_cgroup *memcg)
++{
++}
++
+ static inline bool mem_cgroup_below_low(struct mem_cgroup *memcg)
+ {
+ 	return false;
+@@ -1969,6 +1974,16 @@
+ 
+ #endif /* CONFIG_MEMCG_KMEM */
+ 
++#if defined(CONFIG_MEMCG) && defined(CONFIG_LRU_GEN)
++void mem_cgroup_calculate_protection_path(struct mem_cgroup *root,
++					  struct mem_cgroup *memcg);
++#else
++static inline void mem_cgroup_calculate_protection_path(struct mem_cgroup *root,
++							struct mem_cgroup *memcg)
++{
++}
++#endif
++
+ #if defined(CONFIG_MEMCG_KMEM) && defined(CONFIG_ZSWAP)
+ bool obj_cgroup_may_zswap(struct obj_cgroup *objcg);
+ void obj_cgroup_charge_zswap(struct obj_cgroup *objcg, size_t size);
+diff --git a/mm/memcontrol.c b/mm/memcontrol.c
+--- a/mm/memcontrol.c
++++ b/mm/memcontrol.c
+@@ -7231,6 +7231,45 @@
+ 			atomic_long_read(&parent->memory.children_low_usage)));
+ }
+ 
++#ifdef CONFIG_LRU_GEN
++/**
++ * mem_cgroup_calculate_protection_path - compute protection along a path
++ * @root: the top ancestor of the sub-tree being checked (NULL for root_mem_cgroup)
++ * @memcg: the target memory cgroup
++ *
++ * Walk the ancestor path from @root down to @memcg and compute the effective
++ * protection at each level.  This is safe for isolated queries because it
++ * ensures parents are computed before children.
++ *
++ * 6.1 adaptation: mem_cgroup_calculate_protection() computes a single level
++ * using the parent's stored effective values, so collect the path first and
++ * then compute it top-down (parents before children).
++ */
++void mem_cgroup_calculate_protection_path(struct mem_cgroup *root,
++					  struct mem_cgroup *memcg)
++{
++	struct mem_cgroup *path[16];
++	int depth = 0, i;
++
++	if (mem_cgroup_disabled())
++		return;
++
++	if (!root)
++		root = root_mem_cgroup;
++
++	if (memcg == root)
++		return;
++
++	while (memcg && memcg != root && depth < ARRAY_SIZE(path)) {
++		path[depth++] = memcg;
++		memcg = parent_mem_cgroup(memcg);
++	}
++
++	for (i = depth - 1; i >= 0; i--)
++		mem_cgroup_calculate_protection(root, path[i]);
++}
++#endif /* CONFIG_LRU_GEN */
++
+ static int charge_memcg(struct folio *folio, struct mem_cgroup *memcg,
+ 			gfp_t gfp)
+ {
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -5763,7 +5763,17 @@
+ 	if (!lruvec_is_sizable(lruvec, sc))
+ 		return seg != MEMCG_LRU_TAIL ? MEMCG_LRU_TAIL : MEMCG_LRU_YOUNG;
+ 
+-	mem_cgroup_calculate_protection(NULL, memcg);
++	/*
++	 * For kswapd, mem_cgroup_calculate_protection() has already been
++	 * called during the top-down cgroup traversal in lru_gen_age_node().
++	 * Other reclaim paths (global proactive/direct reclaim) can see
++	 * stale or zero effective values, so recompute them along the
++	 * memcg's ancestor path before checking the protection.
++	 */
++	if (current_is_kswapd())
++		mem_cgroup_calculate_protection(NULL, memcg);
++	else
++		mem_cgroup_calculate_protection_path(NULL, memcg);
+ 
+ 	if (mem_cgroup_below_min(memcg))
+ 		return MEMCG_LRU_YOUNG;
