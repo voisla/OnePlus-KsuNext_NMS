@@ -1,0 +1,216 @@
+From: Sultan Alsawaf <sultan@kerneltoast.com>
+Subject: [PATCH] cpufreq: schedutil: Sultan optimizations (android14-6.1)
+
+Backport of the Sultan schedutil optimization series, based on
+WildKernels/kernel_patches common/schedutil_6.1.patch at
+1c55b680666416b63fee3ff82e7ffffab1ef9934.
+
+Allow frequency updates to be amended before they are committed, bypass the
+rate limit for frequency increases when frequency-invariant utilization is
+available, use the lower frequency step when it is within 20% of the target,
+remove the idle-only guard on frequency reductions, set the default rate
+limit to 2000 us, and update schedutil worker affinity for policies that
+allow DVFS from any CPU.
+
+Adapted to the OnePlus vendor implementation: preserve its limits_changed
+barrier and DL/need_freq_update handling. This patch is applied after 0048
+and keeps its 64-bit rate-limit conversion helper intact.
+---
+ kernel/sched/cpufreq_schedutil.c | 93 +++++++++++++---------------------------
+ 1 file changed, 31 insertions(+), 62 deletions(-)
+
+--- a/kernel/sched/cpufreq_schedutil.c
++++ b/kernel/sched/cpufreq_schedutil.c
+@@ -52,10 +52,6 @@
+ 	unsigned long		bw_dl;
+ 	unsigned long		max;
+ 
+-	/* The field below is for single-CPU policies only: */
+-#ifdef CONFIG_NO_HZ_COMMON
+-	unsigned long		saved_idle_calls;
+-#endif
+ };
+ 
+ static DEFINE_PER_CPU(struct sugov_cpu, sugov_cpu);
+@@ -73,10 +69,15 @@
+ 		(s64)sg_policy->tunables->rate_limit_us * NSEC_PER_USEC;
+ }
+ 
++static bool sugov_should_rate_limit(struct sugov_policy *sg_policy, u64 time)
++{
++	s64 delta_ns = time - sg_policy->last_freq_update_time;
++
++	return delta_ns < sg_policy->freq_update_delay_ns;
++}
++
+ static bool sugov_should_update_freq(struct sugov_policy *sg_policy, u64 time)
+ {
+-	s64 delta_ns;
+-
+ 	/*
+ 	 * Since cpufreq_update_util() is called with rq->lock held for
+ 	 * the @target_cpu, our per-CPU data is fully serialized.
+@@ -112,9 +113,15 @@
+ 		return true;
+ 	}
+ 
+-	delta_ns = time - sg_policy->last_freq_update_time;
+-
+-	return delta_ns >= sg_policy->freq_update_delay_ns;
++	/* FIE makes utilization frequency invariant, so rate-limit only drops. */
++	if (arch_scale_freq_invariant())
++		return true;
++
++	/* Allow amending an update that has not been committed yet. */
++	if (sg_policy->work_in_progress)
++		return true;
++
++	return !sugov_should_rate_limit(sg_policy, time);
+ }
+ 
+ static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
+@@ -130,13 +137,16 @@
+ 		 * specifically wants that to happen on every update of the
+ 		 * policy limits.
+ 		 */
+-		if (sg_policy->next_freq == next_freq &&
+-		    !cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS))
+-			return false;
+-	} else if (sg_policy->next_freq == next_freq) {
++		if (cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS))
++			goto must_update;
++	}
++
++	if (next_freq == sg_policy->next_freq ||
++	    (next_freq < sg_policy->next_freq &&
++	     sugov_should_rate_limit(sg_policy, time)))
+ 		return false;
+-	}
+ 
++must_update:
+ 	sg_policy->next_freq = next_freq;
+ 	sg_policy->last_freq_update_time = time;
+ 
+@@ -177,6 +187,7 @@
+ 				  unsigned long util, unsigned long max)
+ {
+ 	struct cpufreq_policy *policy = sg_policy->policy;
++	unsigned int idx, l_freq, h_freq;
+ 	unsigned int freq = arch_scale_freq_invariant() ?
+ 				policy->cpuinfo.max_freq : policy->cur;
+ 	unsigned long next_freq = 0;
+@@ -193,7 +204,18 @@
+ 		return sg_policy->next_freq;
+ 
+ 	sg_policy->cached_raw_freq = freq;
+-	return cpufreq_driver_resolve_freq(policy, freq);
++	l_freq = cpufreq_driver_resolve_freq(policy, freq);
++	idx = cpufreq_frequency_table_target(policy, freq, CPUFREQ_RELATION_H);
++	h_freq = policy->freq_table[idx].frequency;
++	h_freq = clamp(h_freq, policy->min, policy->max);
++	if (l_freq <= h_freq || l_freq == policy->min)
++		return l_freq;
++
++	/* Prefer the lower step when the calculated frequency is within 20%. */
++	if (mult_frac(100, freq - h_freq, l_freq - h_freq) < 20)
++		return h_freq;
++
++	return l_freq;
+ }
+ 
+ static void sugov_get_util(struct sugov_cpu *sg_cpu)
+@@ -328,19 +350,6 @@
+ 		sg_cpu->util = boost;
+ }
+ 
+-#ifdef CONFIG_NO_HZ_COMMON
+-static bool sugov_cpu_is_busy(struct sugov_cpu *sg_cpu)
+-{
+-	unsigned long idle_calls = tick_nohz_get_idle_calls_cpu(sg_cpu->cpu);
+-	bool ret = idle_calls == sg_cpu->saved_idle_calls;
+-
+-	sg_cpu->saved_idle_calls = idle_calls;
+-	return ret;
+-}
+-#else
+-static inline bool sugov_cpu_is_busy(struct sugov_cpu *sg_cpu) { return false; }
+-#endif /* CONFIG_NO_HZ_COMMON */
+-
+ /*
+  * Make sugov_should_update_freq() ignore the rate limit when DL
+  * has increased the utilization.
+@@ -373,28 +382,12 @@
+ {
+ 	struct sugov_cpu *sg_cpu = container_of(hook, struct sugov_cpu, update_util);
+ 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
+-	unsigned int cached_freq = sg_policy->cached_raw_freq;
+ 	unsigned int next_f;
+ 
+ 	if (!sugov_update_single_common(sg_cpu, time, flags))
+ 		return;
+ 
+ 	next_f = get_next_freq(sg_policy, sg_cpu->util, sg_cpu->max);
+-	/*
+-	 * Do not reduce the frequency if the CPU has not been idle
+-	 * recently, as the reduction is likely to be premature then.
+-	 *
+-	 * Except when the rq is capped by uclamp_max.
+-	 */
+-	if (!uclamp_rq_is_capped(cpu_rq(sg_cpu->cpu)) &&
+-	    sugov_cpu_is_busy(sg_cpu) && next_f < sg_policy->next_freq &&
+-	    !sg_policy->need_freq_update) {
+-		next_f = sg_policy->next_freq;
+-
+-		/* Restore cached freq as next_freq has changed */
+-		sg_policy->cached_raw_freq = cached_freq;
+-	}
+-
+ 	if (!sugov_update_next_freq(sg_policy, time, next_f))
+ 		return;
+ 
+@@ -416,7 +409,6 @@
+ 				     unsigned int flags)
+ {
+ 	struct sugov_cpu *sg_cpu = container_of(hook, struct sugov_cpu, update_util);
+-	unsigned long prev_util = sg_cpu->util;
+ 
+ 	/*
+ 	 * Fall back to the "frequency" path if frequency invariance is not
+@@ -430,16 +422,6 @@
+ 
+ 	if (!sugov_update_single_common(sg_cpu, time, flags))
+ 		return;
+ 
+-	/*
+-	 * Do not reduce the target performance level if the CPU has not been
+-	 * idle recently, as the reduction is likely to be premature then.
+-	 *
+-	 * Except when the rq is capped by uclamp_max.
+-	 */
+-	if (!uclamp_rq_is_capped(cpu_rq(sg_cpu->cpu)) &&
+-	    sugov_cpu_is_busy(sg_cpu) && sg_cpu->util < prev_util)
+-		sg_cpu->util = prev_util;
+-
+ 	cpufreq_driver_adjust_perf(sg_cpu->cpu, map_util_perf(sg_cpu->bw_dl),
+ 				   map_util_perf(sg_cpu->util), sg_cpu->max);
+@@ -657,7 +639,10 @@
+ 	}
+ 
+ 	sg_policy->thread = thread;
+-	kthread_bind_mask(thread, policy->related_cpus);
++	if (policy->dvfs_possible_from_any_cpu)
++		set_cpus_allowed_ptr(thread, policy->related_cpus);
++	else
++		kthread_bind_mask(thread, policy->related_cpus);
+ 	init_irq_work(&sg_policy->irq_work, sugov_irq_work);
+ 	mutex_init(&sg_policy->work_lock);
+ 
+@@ -738,7 +723,7 @@
+ 		goto stop_kthread;
+ 	}
+ 
+-	tunables->rate_limit_us = cpufreq_policy_transition_delay_us(policy);
++	tunables->rate_limit_us = 2000;
+ 
+ 	policy->governor_data = sg_policy;
+ 	sg_policy->tunables = tunables;
