@@ -35,8 +35,8 @@
 3. 使用 [Kernel Flasher](https://github.com/fatalcoder524/KernelFlasher/releases) 刷入 ZIP，安装 APK 后重启。
 4. 使用 NoMount 时，再安装同一 Release 附带的 NoMount Suite 模块。无法启动时通过 fastboot 恢复原厂 boot 镜像。
 
-OTA 会恢复原厂内核；系统升级后需重新刷入兼容版本。更多内容见[英文首页](README.md)与[构建说明](docs/building.md)。
+OTA 会恢复原厂内核；系统升级后需重新刷入兼容版本。更多内容见[英文首页](README.md)与[OP13r 构建说明](docs/building.md)。
 
 ## 许可证与致谢
 
-本 fork 基于 [WildKernels](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS)、OnePlus 开源内核及 Linux stable 修复，并使用 KernelSU Next、SUSFS、NoMount、BORE、ADIOS 等项目。内核补丁采用 [GPL-2.0](LICENSE)；NoMount Suite 使用其[独立许可证](https://github.com/Bouteillepleine/NoMount-Suite)。
+本仓库 fork 自 [Bouteillepleine/OnePlus-KsuNext_NMS](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS)，并基于 [WildKernels](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS)、OnePlus 开源内核及 Linux stable 修复构建。内核补丁采用 [GPL-2.0](LICENSE)；KernelSU Next、SUSFS、NoMount、Re-Kernel 等组件使用各自的许可证或上游项目条款。
