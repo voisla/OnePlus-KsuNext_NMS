@@ -73,7 +73,14 @@ compatible release after updating.
 
 ## Build and documentation
 
-- [Build instructions](docs/building.md)
+This project is a fork of
+[Bouteillepleine/OnePlus-KsuNext_NMS](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS).
+For a one-device build, use the GitHub Actions workflow with
+`op_target_model=OP13r` and the Android 14 kernel selector. The
+[OP13r build instructions](docs/building.md) cover the required workflow
+options and local build prerequisites.
+
+- [Build instructions for OP13r](docs/building.md)
 - [Feature notes](docs/features.md)
 - [Security backports](docs/cve.md)
 - [ADIOS benchmark](docs/adios-benchmark.md)
@@ -81,7 +88,8 @@ compatible release after updating.
 
 ## Credits and license
 
-Based on [WildKernels OnePlus KernelSU/SUSFS](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS),
+Forked from [Bouteillepleine/OnePlus-KsuNext_NMS](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS)
+and based on [WildKernels OnePlus KernelSU/SUSFS](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS),
 OnePlus open-source kernel releases and Linux stable backports.
 
 Kernel patches are licensed under [GPL-2.0](LICENSE). NoMount Suite and
