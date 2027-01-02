@@ -412,3 +412,42 @@ dmesg | grep -i -E 'adios|bore'
 - sha256: `v30_boot.img` — `84f48239feed17c87d8d94e5bbcf867ea3ff13aa067c565dd11ed82b6b859c8b`; `Image` — `f9f680d0a061fc736ff8c25111d1c92e2df4ba2ce6a718ed2cd381859b40006e` (v29: `1d0553a6…`); AK3 zip — `1d9d3c5b98c89d050967f372dc27efd7319997fc6fcbec7e4b9056ddecc31cb4`; Re-Kernel zip — `bbe17e9da421bcb57c19dbca73445284253db5280885b0ba39324fff9fc65350`.
 - Релиз `op13r-v30` создан с тремя ассетами; **v30 на устройстве ещё не проверен** (откат — проверенный v29, затем v28/v26).
 
+
+## 13. v31 (02.01.2027): флаги сборки как в v30 (без -mtune и ThinLTO-тюнинга, HOSTLD через ld-wrapper), тег версии в uname, патч 0422 schedutil Sultan — 412 extras
+
+Запрос пользователя (02.01.2027): выпустить **v31** на флагах сборки **v30**, убрать лишний тюнинг сборки, добавить тег версии в `uname -r` и очистить релизы/Actions/документацию от промежуточных сборок.
+
+**Итог:** ветка `v31` от master `a5285b7` (merge PR #1 — `0422-cpufreq-schedutil-sultan-optimizations-android14-6.1.patch`), код-коммит `74e62974347a03b7d8349a8d9dc3b1cc1d915b5a`, релиз **`op13r-v31`**. Новый патч ядра относительно v30 один — **0422** (schedutil Sultan); всего **412 extras** (0001–0422).
+
+### Флаги сборки v31 (= флаги v30)
+| Что | Значение в v31 |
+|---|---|
+| `-mtune` | не задаётся (в `KCFLAGS_EXTRA` и пробах отсутствует) |
+| ThinLTO link tuning | нет: `NMS_LD_MLLVM` содержит только MLGO `-mllvm=-regalloc-enable-advisor=release`; `--lto-O3` и `-import-instr-limit` не передаются (действуют значения Makefile ядра) |
+| MLGO | `🧠 MLGO regalloc advisor enabled (link time, LTO=thin)` |
+| `HOSTLD` | `"$COMMON_KERNEL_FOLDER/ld-wrapper"` во всех 6 вызовах `make` (gki_defconfig, olddefconfig, headers_install prepare, Image modules, modules_install, TARGETS) — как в v30 |
+| O3 / ThinLTO / AutoFDO | O3, LTO=thin, профиль AOSP android16-6.12 GKI (sha256 `a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa`) |
+| Тег версии | вход `version_tag=v31` → `CUSTOM_LOCALVERSION=-android14-11-o-gf068d80bf43b-v31`; `uname -r` = `6.1.157-android14-11-o-gf068d80bf43b-v31` |
+| `export LD=ld.lld HOSTLD=ld.lld AR=llvm-ar NM=llvm-nm` | без изменений (как в v30; в вызовах `make` выше HOSTLD перекрывается на ld-wrapper) |
+
+### Изменения относительно v30
+- `.github/actions/build-kernel/action.yml`: блок «OnePlus 13R ThinLTO link tuning» удалён; `HOSTLD=ld.lld` → `HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper"` в 6 вызовах `make`; примеры в описании `version_tag` и комментарии — с нейтральным `vN`.
+- `.github/workflows/build-kernel-release.yml`: пример в описании `version_tag` — `vN`.
+- `.github/scripts/config_gate.py`: в selftest примеры значений заменены на нейтральные `42-tag`/`7-tag` (логика fnmatch-значений сохранена, selftest 12/12).
+- `.github/known-good/OP13r.allow`: пример в комментарии — `...-vN`; маска `CONFIG_LOCALVERSION="-android14-11-o-gf068d80bf43b-*"` сохранена.
+- `docs/op13r-v23-autofdo-adios-check.md`: удалены устаревшие разделы 13–14, добавлен этот раздел.
+- Новый патч: `patches/extra/6.1/0422-cpufreq-schedutil-sultan-optimizations-android14-6.1.patch` (PR #1, коммит `18d283b`).
+
+### Патч 0422 (schedutil Sultan)
+Backport серии Sultan Alsawaf (по WildKernels `common/schedutil_6.1.patch` `1c55b68`), адаптирован под OnePlus-реализацию (сохранены `limits_changed`, обработка DL/`need_freq_update`, применён после 0048, helper 64-bit rate-limit не тронут): правка частоты до коммита обновления, обход rate-limit на повышение при `arch_scale_freq_invariant()`, нижняя ступень в пределах 20% от цели, снятие idle-only ограничения на снижение, rate limit по умолчанию 2000 мкс, affinity worker'а schedutil для политик с DVFS с любого CPU. `kernel/sched/cpufreq_schedutil.c`: +31/−62.
+
+### CI и проверки
+- Run `53230922562` (ветка `v31`, head `74e62974347a03b7d8349a8d9dc3b1cc1d915b5a`): conclusion **success**; job — завершён за 9 мин 8 с (01:41:26–01:50:34 UTC); BUILD_TIME 386 с (компиляция с ccache); Image 37MiB.
+- Extra patch guard: self-test 8/8, 412 patches, unique prefixes and subjects; 2 дубля уже обработаны CVE-шагом (0416 пропущен — применён 0937-CVE-2026-146253.patch).
+- KMI: `✅ 3582/3582 stock .157 module imports met · 8435/8765 ABI symbols in vmlinux · 0 CRC changed (Image-only: module exports not built)`.
+- Config gate: `self-test 12/12, matches the known-good baseline apart from 2 allowed option(s): CONFIG_LOCALVERSION, CONFIG_VPNHIDE`.
+- AutoFDO: AutoFDO profile verified: AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (6.12 symbols on a 6.1 tree).
+- Тюнинг в логе: 🧠 MLGO regalloc advisor enabled (link time, LTO=thin); строк ThinLTO link tuning (--lto-O3 / -import-instr-limit), -mtune, ошибок и предупреждений линкера/modpost в логе нет.
+- BORE `✅ active at boot`, ADIOS `✅ default`.
+- Артефакты: `v31_boot.img` sha256 `cdea1fe075a641e729d20de2629723f3b79a44a06b5d540a76b19ae7f618fc0b`; `Image` `b1b5680fd96a16e922b4cad89e3acde8ea5e4a7471147f69da188d21d6f3efc6`; AK3 `AK3_OP13r_android14-6.1.157_KSUN_33812_NMS_1.36.19.zip` `a57db080fb36b7a655768f4310b7b2946dd9ee1f230b3c39d0e53b90c87539ef`; Re-Kernel `ReKernel_OP13r_android14-6.1.zip` `c6044e2eeb120e5f4ec8bdaf13d7983747c013bcedbb5e96f9e2997bbb3fb273`; KernelSU Next `33812`.
+- **На устройстве v31 ещё не проверен**; откат — проверенный v29 (`op13r-v29`), затем v28, v26, v25, v24, v23.
