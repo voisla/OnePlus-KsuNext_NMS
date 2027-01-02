@@ -27,14 +27,21 @@ for f in out/Module.symvers out/vmlinux.symvers; do
 done
 
 report="$RUNNER_TEMP/kmi_report.txt"
-rm -f "$report"
+errlog="$RUNNER_TEMP/kmi_error.txt"
+rm -f "$report" "$errlog"
 rc=0
 if [ -z "$abi" ] || [ -z "$symvers" ] || [ -z "$imports" ]; then
   s="could not run (ABI file: ${abi:-none}, symvers: ${symvers:-none}, stock import list for $kver $vendor: ${imports:-none})"
   rc=2
 else
-  s=$(python3 -I "$here/kmi_check.py" "$abi" "$symvers" "$imports" "$sublevel" "$report") || rc=$?
-  case "$rc" in 0|3) ;; *) s="could not run (checker failed on $abi, $symvers or ${imports##*/})" ;; esac
+  s=$(python3 -I "$here/kmi_check.py" "$abi" "$symvers" "$imports" "$sublevel" "$report" 2>"$errlog") || rc=$?
+  case "$rc" in
+    0|3) ;;
+    *)
+      reason=$(head -n 1 "$errlog" 2>/dev/null | sed 's/^kmi_check: //' || true)
+      s="could not run (${reason:-checker failed on $abi, $symvers or ${imports##*/}})"
+      ;;
+  esac
 fi
 
 if [ "$rc" = 0 ]; then s="✅ $s"; else s="❌ $s"; fi

@@ -4,7 +4,12 @@ import sys
 
 APK_SIG_BLOCK_MAGIC = b"APK Sig Block 42"
 V2_BLOCK_ID = 0x7109871A
+V3_BLOCK_ID = 0xF05368C0
+V3_1_BLOCK_ID = 0x1B93AD61
 PADDING_BLOCK_ID = 0x42726577
+# Android's preference order (ApkSignatureVerifier): v3.1, then v3, then v2. All three
+# use the same signer layout up to signed data -> digests -> certificates.
+SCHEMES = ((V3_1_BLOCK_ID, "v3.1"), (V3_BLOCK_ID, "v3"), (V2_BLOCK_ID, "v2"))
 
 
 def find_central_directory_offset(blob):
@@ -61,16 +66,24 @@ def signer_digest(path):
     with open(path, "rb") as fh:
         blob = fh.read()
     start, end = find_signing_block(blob)
-    cert = None
-    # Same rule as the drivers: one v2 block and padding. Android prefers a v3 block over v2.
+    found = {}
+    # v2, v3 and v3.1 blocks may coexist (v3-only and v3.1-only APKs exist too); keep
+    # the first block of each scheme, ignore padding, reject anything else.
     for block_id, value_start, value_end in iter_id_value_pairs(blob, start, end):
-        if block_id == V2_BLOCK_ID and cert is None:
-            cert = first_certificate(blob, value_start, value_end)
-        elif block_id != PADDING_BLOCK_ID:
+        if block_id == PADDING_BLOCK_ID:
+            continue
+        for scheme_id, scheme in SCHEMES:
+            if block_id == scheme_id:
+                if scheme not in found:
+                    found[scheme] = first_certificate(blob, value_start, value_end)
+                break
+        else:
             raise ValueError("unexpected signing block 0x%08x" % block_id)
-    if cert is None:
-        raise ValueError("no v2 signature block")
-    return hashlib.sha256(cert).hexdigest(), len(cert)
+    for _, scheme in SCHEMES:
+        if scheme in found:
+            cert = found[scheme]
+            return hashlib.sha256(cert).hexdigest(), len(cert)
+    raise ValueError("no v2, v3 or v3.1 signature block")
 
 
 def main(argv):

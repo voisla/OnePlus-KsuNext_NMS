@@ -12,7 +12,9 @@ that are missing are only listed; CRCs of what vmlinux exports are still judged.
 
 IMPORTS (.github/kmi/<kernel>-gen<N>-<qc|mtk>.tsv) is every kernel symbol the surveyed stock
 modules import, with the CRC they want and the sublevels whose firmware imports it. The
-ones of SUBLEVEL must be there; a sublevel without surveyed firmware uses the one below.
+ones of SUBLEVEL must be there; a sublevel without surveyed firmware uses the nearest
+surveyed sublevel below it. A sublevel older than every surveyed one has no such list:
+it is refused (exit 2) instead of being judged against newer firmware's imports.
 
 usage: kmi_check.py ABI SYMVERS IMPORTS SUBLEVEL REPORT
 Prints one summary line on stdout; the symbol lists go to REPORT.
@@ -65,7 +67,15 @@ def parse_imports(path, sublevel):
         crc, sym, subs, mod = line.rstrip("\n").split("\t")
         rows.append((sym, int(crc, 16), mod, {int(x) for x in subs.split(",")}))
     known = set().union(*(r[3] for r in rows))
-    at = max((x for x in known if x <= sublevel), default=min(known, default=0))
+    if not known:
+        raise ValueError(f"no surveyed sublevels in {os.path.basename(path)}")
+    at = max((x for x in known if x <= sublevel), default=None)
+    if at is None:
+        # No surveyed firmware at or below this sublevel: picking the oldest known
+        # list would judge the build against imports from newer modules.
+        raise ValueError(
+            f"sublevel {sublevel} is below the oldest surveyed sublevel {min(known)} "
+            f"in {os.path.basename(path)}; refusing to judge against another sublevel's imports")
     return [r[:3] for r in rows if at in r[3]], at
 
 

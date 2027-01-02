@@ -410,7 +410,7 @@ dmesg | grep -i -E 'adios|bore'
 - Config gate: `self-test 10/10, matches the known-good baseline apart from 1 allowed option(s): CONFIG_VPNHIDE`.
 - BORE: `✅ active at boot · ADIOS: ✅ default`; AutoFDO: профиль проверен — AOSP android16-6.12 GKI profile, 4085062 bytes, sha256 a352787f533afd7b0bc7612c18c619ffdcbdecbbb195c06eccb3c39329c879fa (как в v26–v29).
 - sha256: `v30_boot.img` — `84f48239feed17c87d8d94e5bbcf867ea3ff13aa067c565dd11ed82b6b859c8b`; `Image` — `f9f680d0a061fc736ff8c25111d1c92e2df4ba2ce6a718ed2cd381859b40006e` (v29: `1d0553a6…`); AK3 zip — `1d9d3c5b98c89d050967f372dc27efd7319997fc6fcbec7e4b9056ddecc31cb4`; Re-Kernel zip — `bbe17e9da421bcb57c19dbca73445284253db5280885b0ba39324fff9fc65350`.
-- Релиз `op13r-v30` создан с тремя ассетами; **v30 на устройстве ещё не проверен** (откат — проверенный v29, затем v28/v26).
+- Релиз `op13r-v30` создан с тремя ассетами; **v30 проверен на устройстве 02.01.2027 — работает отлично** (подтверждение пользователя); откат при проблемах — v29 (`op13r-v29`), затем v28/v26.
 
 
 ## 13. v31 (02.01.2027): флаги сборки как в v30 (без -mtune и ThinLTO-тюнинга, HOSTLD через ld-wrapper), тег версии в uname, патч 0422 schedutil Sultan — 412 extras

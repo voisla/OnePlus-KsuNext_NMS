@@ -10,6 +10,9 @@ OnePlus project carries upstream="refs/heads/<branch>". `repo` ignores that
 attribute when revision= is a SHA -- the CLO prebuilts already rely on the same
 thing -- so it is inert for the build and authoritative for this check.
 
+Every config that names a manifest is checked, whatever its NMS flag says: a
+pin drifts the same way for a device the fork does not customise.
+
 A manifest whose FILENAME carries a sublevel (oneplus_13r_6.1.118_w.xml) is
 frozen there on purpose -- falling behind is the whole point of it, so it is
 only reported when the branch moves WITHIN that sublevel. Everything else is a
@@ -100,7 +103,9 @@ def main():
             d = json.load(open(p))
         except Exception:
             continue
-        if d.get("NMS") and d.get("manifest"):
+        # Not gated on NMS: a manifest pin is wrong for every device it names,
+        # customised by this fork or not.
+        if d.get("manifest"):
             wanted.add(d["manifest"])
 
     expectations = {}

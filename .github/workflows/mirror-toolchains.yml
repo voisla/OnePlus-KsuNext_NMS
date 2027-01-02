@@ -168,7 +168,16 @@ jobs:
             PARENT_REPO="$(gh api "repos/$TARGET_REPO" --jq '.parent.full_name // empty' 2>/dev/null || true)"
             if [ -n "$PARENT_REPO" ]; then
               PARENT_ASSETS="$(gh release view "$RELEASE_TAG" --repo "$PARENT_REPO" --json assets -q '.assets[] | select(.state == "uploaded") | .name' 2>/dev/null || true)"
-              mapfile -t PARENT_FILES < <(grep -xE "${FILENAME//./\\.}(\\.part[a-z]{2})?" <<<"$PARENT_ASSETS" | sort -r)
+              # Exact-name match only: FILENAME carries a revision that may hold
+              # regex metacharacters (+, *, [ ...), so it is never used as a pattern.
+              mapfile -t PARENT_FILES < <(
+                printf '%s\n' "$PARENT_ASSETS" | awk -v base="$FILENAME" '
+                  $0 == base { print; next }
+                  length($0) == length(base) + 7 &&
+                    substr($0, 1, length(base)) == base &&
+                    substr($0, length(base) + 1) ~ /^\.part[a-z][a-z]$/ { print }
+                ' | LC_ALL=C sort -r
+              )
               if grep -qxF -e "$FILENAME" -e "$FILENAME.partaa" <<<"$PARENT_ASSETS"; then
                 for f in "${PARENT_FILES[@]}"; do
                   echo "📥 Copying $f from $PARENT_REPO"
